@@ -122,6 +122,7 @@ Configuration file location: `~/.config/vietc/config.toml`
 
 ```toml
 input_method = "telex"          # "telex" or "vni"
+# mode_cycle = ["en", "telex"]  # Cycle order; omit for EN → VNI → Telex
 toggle_key = "space"            # Ctrl+Space for VN/EN toggle
 start_enabled = true            # Enable Vietnamese on startup
 grab = true                     # Direct hardware evdev grab

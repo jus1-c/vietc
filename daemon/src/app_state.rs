@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::process::Command;
 
+use crate::config::Mode;
 use crate::password_detector::PasswordDetector;
 
 /// Query _NET_ACTIVE_WINDOW directly via X11 client library (dlopen).
@@ -655,6 +656,8 @@ pub struct AppStateManager {
     terminal_apps: Vec<String>,
     /// Input method forced in terminals
     terminal_input_method: String,
+    /// Configured native mode cycle (used to gate the terminal override)
+    mode_cycle: Vec<Mode>,
     /// User's global input method (VNI/Telex)
     global_method: String,
     /// Effective method after terminal override
@@ -680,6 +683,7 @@ impl AppStateManager {
         bypass_apps: Vec<String>,
         terminal_apps: Vec<String>,
         terminal_input_method: String,
+        mode_cycle: Vec<Mode>,
         global_method: String,
         global_enabled: bool,
     ) -> Self {
@@ -688,6 +692,7 @@ impl AppStateManager {
             &terminal_input_method,
             &terminal_apps,
             "",
+            &mode_cycle,
         );
         Self {
             current_app: String::new(),
@@ -697,6 +702,7 @@ impl AppStateManager {
             bypass_apps: bypass_apps.iter().map(|s| s.to_lowercase()).collect(),
             terminal_apps: terminal_apps.iter().map(|s| s.to_lowercase()).collect(),
             terminal_input_method,
+            mode_cycle,
             global_method,
             effective_method,
             global_enabled,
@@ -717,10 +723,18 @@ impl AppStateManager {
         terminal_method: &str,
         terminal_apps: &[String],
         current_app: &str,
+        mode_cycle: &[Mode],
     ) -> String {
         for pattern in terminal_apps {
             if current_app.contains(pattern.as_str()) {
-                return terminal_method.to_string();
+                // A method outside the configured cycle must not be forced back
+                // in (e.g. terminal VNI with `mode_cycle = ["en", "telex"]`).
+                if let Some(mode) = Mode::from_name(terminal_method) {
+                    if mode != Mode::En && mode_cycle.contains(&mode) {
+                        return terminal_method.to_string();
+                    }
+                }
+                return global_method.to_string();
             }
         }
         global_method.to_string()
@@ -758,6 +772,12 @@ impl AppStateManager {
         self.global_enabled = enabled;
     }
 
+    /// Whether the user's selected mode is Vietnamese (not forced off by
+    /// password/app policy, which never touches this flag).
+    pub fn global_enabled(&self) -> bool {
+        self.global_enabled
+    }
+
     /// Clear app overrides
     pub fn clear_overrides(&mut self) {
         self.overrides.clear();
@@ -777,6 +797,7 @@ impl AppStateManager {
             &self.terminal_input_method,
             &self.terminal_apps,
             &self.current_app,
+            &self.mode_cycle,
         );
     }
 
@@ -931,12 +952,14 @@ impl AppStateManager {
         bypass_apps: Vec<String>,
         terminal_apps: Vec<String>,
         terminal_input_method: String,
+        mode_cycle: Vec<Mode>,
     ) -> &Self {
         self.english_apps = english_apps.iter().map(|s| s.to_lowercase()).collect();
         self.vietnamese_apps = vietnamese_apps.iter().map(|s| s.to_lowercase()).collect();
         self.bypass_apps = bypass_apps.iter().map(|s| s.to_lowercase()).collect();
         self.terminal_apps = terminal_apps.iter().map(|s| s.to_lowercase()).collect();
         self.terminal_input_method = terminal_input_method;
+        self.mode_cycle = mode_cycle;
         self.update_effective_method();
         eprintln!(
             "[vietc] App lists updated: {} English, {} Vietnamese, {} Bypass, {} Terminal",
@@ -1084,4 +1107,37 @@ fn override_path() -> std::path::PathBuf {
         .unwrap_or_else(|| std::path::PathBuf::from("."))
         .join("vietc")
         .join("overrides.toml")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{default_mode_cycle, Mode};
+
+    fn terminal_manager(cycle: Vec<Mode>) -> AppStateManager {
+        AppStateManager::new(
+            vec![],
+            vec![],
+            vec![],
+            vec!["kitty".into()],
+            "vni".into(),
+            cycle,
+            "telex".into(),
+            true,
+        )
+    }
+
+    #[test]
+    fn mode_cycle_terminal_vni_skipped_for_two_mode_cycle() {
+        let mut m = terminal_manager(vec![Mode::En, Mode::Telex]);
+        m.update_with_app("kitty".into());
+        assert_eq!(m.effective_method(), "telex");
+    }
+
+    #[test]
+    fn mode_cycle_absent_keeps_terminal_vni_override() {
+        let mut m = terminal_manager(default_mode_cycle());
+        m.update_with_app("kitty".into());
+        assert_eq!(m.effective_method(), "vni");
+    }
 }

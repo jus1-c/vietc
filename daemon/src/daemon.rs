@@ -7,7 +7,7 @@ use vietc_engine::{Engine, EngineEvent, EventStore, InputEvent, InputMethod};
 
 use crate::app_state::AppStateManager;
 use crate::commands::OutputCommand;
-use crate::config::Config;
+use crate::config::{next_mode, Config, Mode};
 use crate::event::is_flush_char;
 use crate::log::log_info;
 
@@ -44,15 +44,32 @@ pub struct Daemon {
 }
 
 impl Daemon {
-    pub fn new(config: Config, config_path: PathBuf, engine_enabled: Arc<AtomicBool>) -> Self {
-        let method = match config.input_method.as_str() {
-            "vni" => InputMethod::Vni,
+    pub fn new(mut config: Config, config_path: PathBuf, engine_enabled: Arc<AtomicBool>) -> Self {
+        // A selected method outside a custom cycle (e.g. VNI with
+        // `mode_cycle = ["en", "telex"]`) would make the first toggle skip a
+        // mode. Fall back to the first Vietnamese mode in the cycle, else EN.
+        let mut selected = Mode::from_input_method(&config.input_method);
+        if config.start_enabled && !config.mode_cycle.contains(&selected) {
+            selected = config
+                .mode_cycle
+                .iter()
+                .copied()
+                .find(|mode| *mode != Mode::En)
+                .unwrap_or(Mode::En);
+            if selected != Mode::En {
+                config.input_method = selected.as_str().into();
+            }
+        }
+        let start_enabled = config.start_enabled && selected != Mode::En;
+
+        let method = match selected {
+            Mode::Vni => InputMethod::Vni,
             _ => InputMethod::Telex,
         };
         let mut engine = Engine::new(method);
-        engine.set_enabled(config.start_enabled);
+        engine.set_enabled(start_enabled);
         engine.set_auto_restore(config.auto_restore.enabled);
-        engine_enabled.store(config.start_enabled, Ordering::SeqCst);
+        engine_enabled.store(start_enabled, Ordering::SeqCst);
 
         for (shortcut, expansion) in &config.macros {
             engine.add_macro(shortcut.clone(), expansion.clone());
@@ -64,8 +81,9 @@ impl Daemon {
             config.app_state.bypass_apps.clone(),
             config.app_state.terminal_apps.clone(),
             config.app_state.terminal_input_method.clone(),
+            config.mode_cycle.clone(),
             config.input_method.clone(),
-            config.start_enabled,
+            start_enabled,
         );
         app_state.load_overrides();
         app_state.set_password_config(
@@ -137,22 +155,27 @@ impl Daemon {
     }
 
     pub fn toggle_method(&mut self) {
-        let is_enabled = self.engine.is_enabled();
-        let current_method = self.config.input_method.as_str();
-
-        let (new_enabled, new_method) = if !is_enabled {
-            (true, "vni")
-        } else if current_method == "vni" {
-            (true, "telex")
+        // Advance the *selected* mode, never the effective mode forced by a
+        // password field or app rule. `global_enabled` stays true through those
+        // overrides, so the cycle keeps its position.
+        let selected = if self.app_state.global_enabled() {
+            Mode::from_input_method(&self.config.input_method)
         } else {
-            (false, "telex")
+            Mode::En
+        };
+        let next = next_mode(selected, &self.config.mode_cycle);
+        let new_enabled = next != Mode::En;
+        let new_method = if next == Mode::En {
+            self.config.input_method.clone()
+        } else {
+            next.as_str().to_string()
         };
 
         self.engine.set_enabled(new_enabled);
         self.engine_enabled.store(new_enabled, Ordering::SeqCst);
-        self.config.input_method = new_method.into();
+        self.config.input_method = new_method.clone();
         self.app_state.set_global_enabled(new_enabled);
-        self.app_state.set_global_method(new_method);
+        self.app_state.set_global_method(&new_method);
         self.app_state.clear_overrides();
         let effective = self.app_state.effective_method();
         let engine_method = match effective {
@@ -234,6 +257,7 @@ impl Daemon {
                     new_config.app_state.bypass_apps.clone(),
                     new_config.app_state.terminal_apps.clone(),
                     new_config.app_state.terminal_input_method.clone(),
+                    new_config.mode_cycle.clone(),
                 );
 
                 let effective = self.app_state.effective_method();
@@ -720,6 +744,49 @@ mod tests {
     fn keymap_multiple_words_no_bleed() {
         assert_eq!(simulate("to6 tie6ng1 "), "tô tiếng ");
         assert_eq!(simulate("tie6ng1 to6 "), "tiếng tô ");
+    }
+
+    #[test]
+    fn mode_cycle_selected_telex_under_effective_en_advances_to_en() {
+        let mut cfg = Config::default();
+        cfg.input_method = "telex".into();
+        cfg.start_enabled = true;
+        cfg.mode_cycle = vec![crate::config::Mode::En, crate::config::Mode::Telex];
+        let mut d = Daemon::new(
+            cfg,
+            PathBuf::from("/tmp/vietc_test_mode_cycle.toml"),
+            Arc::new(AtomicBool::new(true)),
+        );
+
+        // Password/app policy disables the engine without moving the selected mode.
+        d.engine.set_enabled(false);
+        assert_eq!(d.config.input_method, "telex");
+
+        d.toggle_method();
+
+        // Selected Telex wraps to EN in the two-mode cycle instead of VNI.
+        assert!(!d.engine.is_enabled());
+        assert_eq!(d.config.input_method, "telex");
+
+        d.toggle_method();
+        assert!(d.engine.is_enabled());
+        assert_eq!(d.config.input_method, "telex");
+    }
+
+    #[test]
+    fn mode_cycle_start_missing_selected_method_uses_first_vietnamese_mode() {
+        let mut cfg = Config::default();
+        cfg.input_method = "vni".into();
+        cfg.start_enabled = true;
+        cfg.mode_cycle = vec![crate::config::Mode::En, crate::config::Mode::Telex];
+        let d = Daemon::new(
+            cfg,
+            PathBuf::from("/tmp/vietc_test_mode_cycle_start.toml"),
+            Arc::new(AtomicBool::new(true)),
+        );
+
+        assert_eq!(d.config.input_method, "telex");
+        assert!(d.engine.is_enabled());
     }
 
     #[test]

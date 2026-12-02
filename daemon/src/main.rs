@@ -243,6 +243,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         match ibus_engine::run_ibus_engine(
             method,
+            daemon.config.mode_cycle.clone(),
             engine_enabled.clone(),
             false,
             daemon.config.deduplicate_keys,

@@ -115,6 +115,7 @@ Tệp cấu hình lưu tại: `~/.config/vietc/config.toml`
 
 ```toml
 input_method = "telex"          # "telex" hoặc "vni"
+# mode_cycle = ["en", "telex"]  # Vòng chuyển mode; bỏ trống giữ EN → VNI → Telex
 toggle_key = "space"            # Ctrl+Space bật/tắt tiếng Việt
 start_enabled = true            # Tự bật khi đăng nhập
 grab = true                     # Chiếm quyền evdev trực tiếp

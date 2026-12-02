@@ -5,11 +5,93 @@ use std::path::PathBuf;
 
 use serde::Deserialize;
 
+/// One position in the native mode cycle. `En` is the engine-off state; `Vni`
+/// and `Telex` are the Vietnamese input methods.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    En,
+    Vni,
+    Telex,
+}
+
+impl Mode {
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "en" => Some(Self::En),
+            "vni" => Some(Self::Vni),
+            "telex" => Some(Self::Telex),
+            _ => None,
+        }
+    }
+
+    /// Map `input_method`/`terminal_input_method` the way the daemon always
+    /// has: only `vni` is VNI, everything else is Telex.
+    pub fn from_input_method(method: &str) -> Self {
+        match method {
+            "vni" => Self::Vni,
+            _ => Self::Telex,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::En => "en",
+            Self::Vni => "vni",
+            Self::Telex => "telex",
+        }
+    }
+}
+
+/// Advance one step in `cycle`. A mode missing from the cycle (e.g. VNI in a
+/// two-mode EN/Telex cycle) falls back to the first entry.
+pub fn next_mode(current: Mode, cycle: &[Mode]) -> Mode {
+    match cycle.iter().position(|mode| *mode == current) {
+        Some(index) => cycle[(index + 1) % cycle.len()],
+        None => cycle.first().copied().unwrap_or(Mode::En),
+    }
+}
+
+pub fn default_mode_cycle() -> Vec<Mode> {
+    vec![Mode::En, Mode::Vni, Mode::Telex]
+}
+
+fn deserialize_mode_cycle<'de, D>(deserializer: D) -> Result<Vec<Mode>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::Error;
+    let names = Vec::<String>::deserialize(deserializer)?;
+    if names.is_empty() {
+        return Err(D::Error::custom("mode_cycle must not be empty"));
+    }
+    let mut cycle = Vec::with_capacity(names.len());
+    for name in names {
+        let mode = Mode::from_name(&name)
+            .ok_or_else(|| D::Error::custom(format!("unknown mode_cycle entry: {}", name)))?;
+        if cycle.contains(&mode) {
+            return Err(D::Error::custom(format!(
+                "duplicate mode_cycle entry: {}",
+                name
+            )));
+        }
+        cycle.push(mode);
+    }
+    Ok(cycle)
+}
+
 #[derive(Debug, Deserialize)]
 #[allow(dead_code)]
 pub struct Config {
     #[serde(default = "default_input_method")]
     pub input_method: String,
+
+    /// Order the native toggle walks through. Names are lowercase: `en`,
+    /// `vni`, `telex`. Omitted keeps `["en", "vni", "telex"]`.
+    #[serde(
+        default = "default_mode_cycle",
+        deserialize_with = "deserialize_mode_cycle"
+    )]
+    pub mode_cycle: Vec<Mode>,
 
     #[serde(default = "default_toggle_key")]
     pub toggle_key: String,
@@ -332,6 +414,7 @@ impl Default for Config {
 
         Self {
             input_method: default_input_method(),
+            mode_cycle: default_mode_cycle(),
             toggle_key: default_toggle_key(),
             toggle_method_key: default_toggle_method_key(),
             start_enabled: default_start_enabled(),
@@ -671,6 +754,57 @@ toggle_method_key = "shift"
 "#;
         let config: Config = toml::from_str(toml).unwrap();
         assert_eq!(config.toggle_method_key, "shift");
+    }
+
+    #[test]
+    fn mode_cycle_rejects_invalid_lists() {
+        for toml in [
+            r#"mode_cycle = []"#,
+            r#"mode_cycle = ["en", "en"]"#,
+            r#"mode_cycle = ["en", "unknown"]"#,
+        ] {
+            assert!(
+                toml::from_str::<Config>(toml).is_err(),
+                "should reject {toml}"
+            );
+        }
+    }
+
+    #[test]
+    fn mode_cycle_default_keeps_legacy_order() {
+        let config: Config = toml::from_str("").unwrap();
+        assert_eq!(config.mode_cycle, vec![Mode::En, Mode::Vni, Mode::Telex]);
+
+        let mut mode = Mode::En;
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            seen.push(mode);
+            mode = next_mode(mode, &config.mode_cycle);
+        }
+        assert_eq!(seen, vec![Mode::En, Mode::Vni, Mode::Telex, Mode::En]);
+    }
+
+    #[test]
+    fn mode_cycle_custom_two_modes_alternates() {
+        let config: Config = toml::from_str(r#"mode_cycle = ["en", "telex"]"#).unwrap();
+        assert_eq!(config.mode_cycle, vec![Mode::En, Mode::Telex]);
+        assert_eq!(next_mode(Mode::En, &config.mode_cycle), Mode::Telex);
+        assert_eq!(next_mode(Mode::Telex, &config.mode_cycle), Mode::En);
+    }
+
+    #[test]
+    fn mode_cycle_explicit_vni_outside_cycle_goes_to_en() {
+        assert_eq!(next_mode(Mode::Vni, &[Mode::En, Mode::Telex]), Mode::En);
+    }
+
+    #[test]
+    fn mode_cycle_loops_repeat() {
+        let cycle = [Mode::En, Mode::Telex];
+        let mut mode = Mode::En;
+        for _ in 0..5 {
+            mode = next_mode(mode, &cycle);
+        }
+        assert_eq!(mode, Mode::Telex);
     }
 
     #[test]
