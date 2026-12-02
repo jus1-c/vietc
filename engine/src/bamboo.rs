@@ -130,7 +130,9 @@ impl BambooEngine {
                         if u_ch == 'u' {
                             // Found "uo" pair, replace with "ươ"
                             let u_idx = o_idx - 1;
-                            let old_tone_o = self.composition[o_idx].tone_applied;
+                            let old_tone = self.composition[u_idx]
+                                .tone_applied
+                                .or(self.composition[o_idx].tone_applied);
                             let was_upper = self.composition[u_idx].is_upper;
                             let was_upper_o = self.composition[o_idx].is_upper;
                             let (u_raw, o_raw) = if self.rules.method == InputMethod::Telex {
@@ -142,8 +144,9 @@ impl BambooEngine {
                                 (1, 1)
                             };
                             self.composition.drain(u_idx..=o_idx);
-                            self.composition.insert(u_idx, Transformation { base_char: 'ư', mark_applied: Some('ư'), tone_applied: old_tone_o, is_upper: was_upper, raw_len: u_raw });
+                            self.composition.insert(u_idx, Transformation { base_char: 'ư', mark_applied: Some('ư'), tone_applied: old_tone, is_upper: was_upper, raw_len: u_raw });
                             self.composition.insert(u_idx + 1, Transformation { base_char: 'ơ', mark_applied: Some('ơ'), tone_applied: None, is_upper: was_upper_o, raw_len: o_raw });
+                            self.retone_last_syllable(None);
                             return Some(self.flatten());
                         }
                     }
@@ -176,6 +179,7 @@ impl BambooEngine {
                     if self.rules.method == InputMethod::Telex {
                         self.composition[u_idx].raw_len += 1;
                     }
+                    self.retone_last_syllable(None);
                     return Some(self.flatten());
                 }
             }
@@ -186,12 +190,18 @@ impl BambooEngine {
 
         if let Some((idx, pattern, result)) = mark_match {
             self.apply_mark_at(idx, &pattern, &result);
+            self.retone_last_syllable(None);
             return Some(self.flatten());
         }
 
         // Normal character — append
         self.append_char(ch);
         self.macro_buf.clear();
+        // A tone typed before the vowel cluster was complete follows the
+        // cluster (e.g. "tos" + "a" → "toá").
+        if self.composition.iter().any(|t| t.tone_applied.is_some()) {
+            self.retone_last_syllable(None);
+        }
         Some(self.flatten())
     }
 
@@ -357,16 +367,26 @@ impl BambooEngine {
             return Some(tone_char.to_string());
         }
 
-        // Find the last syllable
-        let last_syllable = self.last_syllable_range();
-        let tone_pos = self.find_tone_position(last_syllable);
-
-        if let Some(t) = self.composition.get_mut(tone_pos) {
-            t.tone_applied = Some(tone_char);
-            return Some(self.flatten());
-        }
-
+        self.retone_last_syllable(Some(tone_char));
         Some(self.flatten())
+    }
+
+    /// Keep exactly one tone in the last syllable and put it on the current
+    /// tone target. The vowel cluster can grow or change shape after the tone
+    /// was typed ("tiés" + "e" → "tiếng"), so the existing tone must follow it.
+    /// A freshly typed `incoming` tone replaces the old one.
+    fn retone_last_syllable(&mut self, incoming: Option<char>) {
+        let range = self.last_syllable_range();
+        let mut tone = incoming;
+        for i in range.clone() {
+            if let Some(existing) = self.composition[i].tone_applied.take() {
+                tone.get_or_insert(existing);
+            }
+        }
+        if let Some(tone) = tone {
+            let pos = self.find_tone_position(range);
+            self.composition[pos].tone_applied = Some(tone);
+        }
     }
 
     fn last_syllable_range(&self) -> std::ops::Range<usize> {

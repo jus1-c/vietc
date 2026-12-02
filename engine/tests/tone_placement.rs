@@ -12,6 +12,20 @@ fn vni(keys: &str) -> String {
     Engine::replay_keystrokes(InputMethod::Vni, &HashMap::new(), &keys.chars().collect::<Vec<_>>()).0
 }
 
+/// The word visible after Space commits it (the engine must not rewrite it).
+fn committed(method: InputMethod, keys: &str) -> String {
+    let mut engine = Engine::new(method);
+    for ch in keys.chars() {
+        engine.process_key(ch);
+    }
+    let word = engine.word_to_commit();
+    assert!(
+        engine.process_key(' ').is_none(),
+        "Space rewrote the committed word {word:?}"
+    );
+    word
+}
+
 /// (telex keystrokes, vni keystrokes, expected word)
 const CASES: &[(&str, &str, &str)] = &[
     // "qu" onset: the u is part of the consonant, tone stays on the nucleus.
@@ -35,6 +49,53 @@ const CASES: &[(&str, &str, &str)] = &[
     ("quaanf", "qua62n", "quần"),
     ("muoons", "muo61n", "muốn"),
 ];
+
+/// A tone typed before the vowel cluster is complete must follow the cluster
+/// when it later grows or changes shape, both while composing and after the
+/// word is committed by Space.
+#[test]
+fn tone_follows_the_vowel_cluster() {
+    let mut fails = Vec::new();
+    let mut check = |label: &str, got: String, want: &str| {
+        if got != want {
+            fails.push(format!("{label:>14} -> {got:>8}  want {want}"));
+        }
+    };
+
+    // Both key orders, before and after Space.
+    for keys in ["tieseng", "tieengs"] {
+        check(keys, telex(keys), "tiếng");
+        check(keys, committed(InputMethod::Telex, keys), "tiếng");
+    }
+    for keys in ["muoson", "muoons"] {
+        check(keys, telex(keys), "muốn");
+        check(keys, committed(InputMethod::Telex, keys), "muốn");
+    }
+    for keys in ["chuofwng", "chuowngf"] {
+        check(keys, telex(keys), "chường");
+        check(keys, committed(InputMethod::Telex, keys), "chường");
+    }
+    // VNI parity: the tone key before and after the "ê" mark.
+    for keys in ["tie16ng", "tie6ng1"] {
+        check(keys, vni(keys), "tiếng");
+        check(keys, committed(InputMethod::Vni, keys), "tiếng");
+    }
+
+    // Controls: tone placement that must not move.
+    for (keys, want) in [
+        ("quar", "quả"),
+        ("gif", "gì"),
+        ("giowf", "giờ"),
+        ("dduwowngf", "đường"),
+        ("hoaf", "hoà"),
+        ("quawng", "quăng"),
+    ] {
+        check(keys, telex(keys), want);
+        check(keys, committed(InputMethod::Telex, keys), want);
+    }
+
+    assert!(fails.is_empty(), "tone-follow mismatches:\n{}", fails.join("\n"));
+}
 
 #[test]
 fn onset_glide_and_cluster_tone_placement() {
