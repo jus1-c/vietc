@@ -384,6 +384,33 @@ mod tests {
         assert_eq!(display, "Tiếng");
     }
 
+    /// Case comes from each composed unit's base letter, not from the whole
+    /// raw word. Both the rendered events and the canonical buffer must agree.
+    fn assert_base_case(input: &str, expected: &str) {
+        let mut e = Engine::new(InputMethod::Telex);
+        let display = get_display(&process_input(&mut e, input));
+        assert_eq!(display, expected, "display for {input:?}");
+        assert_eq!(e.buffer(), expected, "buffer for {input:?}");
+    }
+
+    #[test]
+    fn telex_preserves_base_case() {
+        assert_base_case("Aa", "Â");
+        assert_base_case("AA", "Â");
+        assert_base_case("aA", "â");
+        // Uppercase base letter mid-word: the mark inherits the base case.
+        assert_base_case("bAa", "bÂ");
+        assert_base_case("AAps", "Ấp");
+        assert_base_case("tiEengs", "tiẾng");
+    }
+
+    #[test]
+    fn telex_capslock_shift_matches_second_letter_shift() {
+        // Caps Lock on: Shift held on the first "a" gives lowercase, released
+        // before the second gives uppercase — the same chars as "aA".
+        assert_base_case("aA", "â");
+    }
+
     // ================================================================
     // Macros
     // ================================================================

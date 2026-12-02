@@ -330,7 +330,7 @@ impl Engine {
             let output = self.bamboo.get_output();
             return Some(EngineEvent::Replace {
                 backspaces: prev_len,
-                insert: match_casing(&self.raw_buffer, &output),
+                insert: output,
             });
         }
 
@@ -341,10 +341,9 @@ impl Engine {
             // (tone/mark keys). For simple appends, let the raw key go through.
             let expected = format!("{}{}", previous, ch);
             if new_output != expected && new_output != previous {
-                let cased = match_casing(&self.raw_buffer, &new_output);
                 return Some(EngineEvent::Replace {
                     backspaces: prev_len,
-                    insert: cased,
+                    insert: new_output,
                 });
             }
         }
@@ -378,28 +377,4 @@ fn is_flush_char(ch: char) -> bool {
             | '-' | '_' | '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | '=' | '+'
             | '*' | '&' | '%' | '$' | '#' | '@' | '~' | '`' | '"' | '\'' | '|' | '^'
     )
-}
-
-fn match_casing(raw: &str, processed: &str) -> String {
-    if raw.is_empty() || processed.is_empty() {
-        return processed.to_string();
-    }
-
-    let alpha: Vec<char> = raw.chars().filter(|c| c.is_alphabetic()).collect();
-    if alpha.is_empty() {
-        return processed.to_string();
-    }
-
-    let all_upper = alpha.iter().all(|c| c.is_uppercase());
-    if all_upper {
-        processed.to_uppercase()
-    } else if alpha[0].is_uppercase() {
-        let mut chars = processed.chars();
-        match chars.next() {
-            Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-            None => processed.to_string(),
-        }
-    } else {
-        processed.to_string()
-    }
 }

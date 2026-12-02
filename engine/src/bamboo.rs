@@ -132,6 +132,7 @@ impl BambooEngine {
                             let u_idx = o_idx - 1;
                             let old_tone_o = self.composition[o_idx].tone_applied;
                             let was_upper = self.composition[u_idx].is_upper;
+                            let was_upper_o = self.composition[o_idx].is_upper;
                             let (u_raw, o_raw) = if self.rules.method == InputMethod::Telex {
                                 (
                                     self.composition[u_idx].raw_len,
@@ -142,7 +143,7 @@ impl BambooEngine {
                             };
                             self.composition.drain(u_idx..=o_idx);
                             self.composition.insert(u_idx, Transformation { base_char: 'ư', mark_applied: Some('ư'), tone_applied: old_tone_o, is_upper: was_upper, raw_len: u_raw });
-                            self.composition.insert(u_idx + 1, Transformation { base_char: 'ơ', mark_applied: Some('ơ'), tone_applied: None, is_upper: false, raw_len: o_raw });
+                            self.composition.insert(u_idx + 1, Transformation { base_char: 'ơ', mark_applied: Some('ơ'), tone_applied: None, is_upper: was_upper_o, raw_len: o_raw });
                             return Some(self.flatten());
                         }
                     }
@@ -455,8 +456,10 @@ impl BambooEngine {
                 base
             };
 
-            if t.is_upper && !ch.is_uppercase() {
-                ch = ch.to_ascii_uppercase();
+            if t.is_upper {
+                // Unicode uppercase, not ASCII: composed Vietnamese letters
+                // (â → Â) are outside the ASCII range.
+                ch = ch.to_uppercase().next().unwrap_or(ch);
             }
 
             output.push(ch);
