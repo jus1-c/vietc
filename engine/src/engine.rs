@@ -172,6 +172,7 @@ impl Engine {
                     for ch in text.chars() {
                         let _ = engine.bamboo.process_key(ch);
                     }
+                    engine.raw_buffer.push_str(text);
                 }
             }
         }

@@ -501,6 +501,9 @@ impl Daemon {
     }
 
     pub fn word_to_commit(&self) -> String {
+        if self.event_store.is_empty() {
+            return self.screen_output.clone();
+        }
         let method = match self.config.input_method.as_str() {
             "vni" => InputMethod::Vni,
             _ => InputMethod::Telex,
@@ -666,6 +669,51 @@ mod tests {
     fn telex_cancel_does_not_carry_to_next_word() {
         // A fresh word after the separator uses Telex again.
         assert_eq!(simulate_telex("telee aas ", true), "tele ấ ");
+    }
+
+    #[test]
+    fn telex_cancel_does_not_survive_mode_or_app_change() {
+        let mut cfg = Config::default();
+        cfg.input_method = "telex".into();
+        let mut d = Daemon::new(
+            cfg,
+            PathBuf::from("/tmp/vietc_test_config.toml"),
+            Arc::new(AtomicBool::new(true)),
+        );
+        d.keymap_mode = true;
+        d.engine.set_enabled(true);
+        let mut screen = String::new();
+
+        feed(&mut d, &mut screen, "telee");
+        // Mode change resets the composing word and its literal lock.
+        d.engine.set_enabled(true);
+        d.engine.set_method(InputMethod::Telex);
+        d.replay_reset();
+        screen.clear(); // new field after the change
+        feed(&mut d, &mut screen, "aas ");
+        assert_eq!(screen, "ấ ");
+
+        // App change takes the daemon reset path (engine reset + replay reset).
+        screen.clear();
+        feed(&mut d, &mut screen, "telee");
+        d.engine.reset();
+        d.replay_reset();
+        d.check_app_change_with("other".into());
+        screen.clear();
+        feed(&mut d, &mut screen, "aas ");
+        assert_eq!(screen, "ấ ");
+    }
+
+    #[test]
+    fn word_to_commit_falls_back_to_screen_without_events() {
+        let mut d = Daemon::new(
+            Config::default(),
+            PathBuf::from("/tmp/vietc_test_config.toml"),
+            Arc::new(AtomicBool::new(true)),
+        );
+        d.screen_output = "abc".into();
+        d.event_store.clear();
+        assert_eq!(d.word_to_commit(), "abc");
     }
 
     #[test]

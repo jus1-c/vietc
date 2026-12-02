@@ -280,41 +280,61 @@ impl BambooEngine {
 
         // Cancel the active mark produced by repeating this source key, even
         // when consonants were typed between the marked letter and the repeat
-        // (têl + e → tele). The rest of the word becomes literal.
-        for rule in &self.rules.mark_rules {
-            let Some(undo_behavior) = rule.undo_behavior else {
-                continue;
-            };
-            if !rule.pattern.ends_with(trigger) {
+        // (têl + e → tele). The rest of the word becomes literal. Walk the
+        // composition from the end and cancel the most recent transformation
+        // whose mark came from a rule ending in this trigger. Several rules can
+        // share a trigger ("w" → ă/ơ/ư); the end-first walk picks the one the
+        // repeated key actually produced.
+        let mut found: Option<(usize, usize)> = None;
+        for (idx, transformation) in self.composition.iter().enumerate().rev() {
+            if transformation.tone_applied.is_some() {
                 continue;
             }
-            let Some(base_char) = rule.pattern.chars().next() else {
+            let Some(mark) = transformation
+                .mark_applied
+                .map(|ch| ch.to_ascii_lowercase())
+            else {
                 continue;
             };
-            let Some(result) = rule.result.chars().next() else {
-                continue;
-            };
-
-            for transformation in self.composition.iter_mut().rev() {
-                if transformation.mark_applied.map(|ch| ch.to_ascii_lowercase()) == Some(result)
-                    && transformation.tone_applied.is_none()
-                {
-                    transformation.base_char = if transformation.is_upper {
-                        base_char.to_ascii_uppercase()
-                    } else {
-                        base_char
-                    };
-                    transformation.mark_applied = None;
-                    self.literal_mode = true;
-                    return Some(match undo_behavior {
-                        UndoBehavior::AppendTrigger => TelexUndo::AppendTrigger,
-                        UndoBehavior::ConsumeTrigger => TelexUndo::ConsumeTrigger,
-                    });
-                }
+            if let Some((rule_idx, _)) =
+                self.rules
+                    .mark_rules
+                    .iter()
+                    .enumerate()
+                    .find(|(_, rule)| {
+                        rule.undo_behavior.is_some()
+                            && rule.pattern.ends_with(trigger)
+                            && rule
+                                .result
+                                .chars()
+                                .next()
+                                .map(|ch| ch.to_ascii_lowercase())
+                                == Some(mark)
+                    })
+            {
+                found = Some((idx, rule_idx));
+                break;
             }
         }
 
-        None
+        let Some((idx, rule_idx)) = found else {
+            return None;
+        };
+        let rule = &self.rules.mark_rules[rule_idx];
+        let undo_behavior = rule.undo_behavior.unwrap();
+        let base_char = rule.pattern.chars().next()?;
+        let transformation = &mut self.composition[idx];
+        transformation.base_char = if transformation.is_upper {
+            base_char.to_ascii_uppercase()
+        } else {
+            base_char
+        };
+        transformation.mark_applied = None;
+        self.literal_mode = true;
+        Some(match undo_behavior {
+            UndoBehavior::AppendTrigger => TelexUndo::AppendTrigger,
+            UndoBehavior::ConsumeTrigger => TelexUndo::ConsumeTrigger,
+        })
     }
 
     pub fn append_literal(&mut self, ch: char) {

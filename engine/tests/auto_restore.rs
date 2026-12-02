@@ -3,7 +3,7 @@
 //! user typed, while genuine Vietnamese is kept.
 
 use std::collections::HashMap;
-use vietc_engine::{Engine, EngineEvent, InputMethod};
+use vietc_engine::{Engine, EngineEvent, EventStore, InputEvent, InputMethod};
 
 fn telex(keys: &str) -> String {
     Engine::replay_keystrokes(InputMethod::Telex, &HashMap::new(), &keys.chars().collect::<Vec<_>>()).0
@@ -169,6 +169,23 @@ fn telex_cancel_is_literal_until_separator() {
     }
     // A word that was not cancelled manually still auto-restores.
     assert_eq!(typed("cargo ", true), "cargo ");
+}
+
+#[test]
+fn telex_cancel_targets_the_repeated_mark() {
+    // "aw" → ă, then "ow" → ơ. The final "w" repeats the key that produced ơ,
+    // so it cancels ơ and keeps the earlier ă (instead of cancelling the first
+    // matching mark in the word, ă).
+    assert_eq!(typed("awoww ", true), "ăow ");
+}
+
+#[test]
+fn replay_word_to_commit_tracks_pasted_raw_text() {
+    let mut events = EventStore::new();
+    events.push(InputEvent::Paste("cargo".into()));
+    let commit =
+        Engine::replay_word_to_commit(InputMethod::Telex, &HashMap::new(), &events, true);
+    assert_eq!(commit, "cargo");
 }
 
 #[test]
