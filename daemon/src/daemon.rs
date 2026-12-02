@@ -369,8 +369,8 @@ impl Daemon {
         };
 
         if is_flush_char(ch) {
-            self.event_store.push(InputEvent::Flush(ch));
             let to_commit = self.word_to_commit();
+            self.event_store.push(InputEvent::Flush(ch));
             let screen_now = self.keymap_screen_string(ch);
             let corrected = !self.screen_output.is_empty() && to_commit != self.screen_output;
             if corrected {
@@ -448,14 +448,21 @@ impl Daemon {
             return commands;
         }
 
-        self.event_store.push(InputEvent::Backspace);
-
-        match self.event_store.pop() {
-            Some(InputEvent::Backspace) => {
-                self.event_store.pop();
+        if method == InputMethod::Telex {
+            // Telex cancellation is part of the replay history: keep the
+            // backspace event so the engine can drop the whole composed raw
+            // unit and preserve a cancelled word's literal lock.
+            self.event_store.push(InputEvent::Backspace);
+        } else {
+            // VNI keeps the raw cursor semantics: drop the last raw key.
+            self.event_store.push(InputEvent::Backspace);
+            match self.event_store.pop() {
+                Some(InputEvent::Backspace) => {
+                    self.event_store.pop();
+                }
+                Some(_) => {}
+                None => {}
             }
-            Some(_) => {}
-            None => {}
         }
 
         let (new_output, _) = if self.event_store.is_empty() {
@@ -483,19 +490,27 @@ impl Daemon {
         if !new_output.is_empty() {
             commands.push(OutputCommand::Type(new_output.clone()));
         }
+        if new_output.is_empty() {
+            // No composing word left: drop stale events so the next backspace
+            // is treated as a plain deletion again.
+            self.event_store.clear();
+        }
         self.screen_output = new_output;
 
         commands
     }
 
     pub fn word_to_commit(&self) -> String {
-        if self.config.auto_restore.enabled {
-            let raw = self.event_store.raw_keystrokes();
-            if Engine::should_restore_word(&self.screen_output, &raw) {
-                return raw;
-            }
-        }
-        self.screen_output.clone()
+        let method = match self.config.input_method.as_str() {
+            "vni" => InputMethod::Vni,
+            _ => InputMethod::Telex,
+        };
+        Engine::replay_word_to_commit(
+            method,
+            &self.config.macros,
+            &self.event_store,
+            self.config.auto_restore.enabled,
+        )
     }
 
     pub fn replay_reset(&mut self) {
@@ -555,25 +570,52 @@ mod tests {
     }
 
     fn simulate(seq: &str) -> String {
+        simulate_with(seq, true)
+    }
+
+    fn feed(d: &mut Daemon, screen: &mut String, seq: &str) {
+        for ch in seq.chars() {
+            if ch == BS {
+                if d.keymap_mode {
+                    screen.pop(); // X forwards the backspace, removing one char
+                }
+                let cmds = d.replay_backspace();
+                apply(screen, &cmds);
+            } else {
+                if d.keymap_mode {
+                    screen.push(ch); // X forwards the raw keystroke
+                }
+                let cmds = d.replay_and_inject(ch);
+                apply(screen, &cmds);
+            }
+        }
+    }
+
+    fn simulate_with(seq: &str, keymap: bool) -> String {
         let mut d = Daemon::new(
             Config::default(),
             PathBuf::from("/tmp/vietc_test_config.toml"),
             Arc::new(AtomicBool::new(true)),
         );
-        d.keymap_mode = true;
+        d.keymap_mode = keymap;
         d.engine.set_enabled(true);
         let mut screen = String::new();
-        for ch in seq.chars() {
-            if ch == BS {
-                screen.pop(); // X forwards the backspace, removing one char
-                let cmds = d.replay_backspace();
-                apply(&mut screen, &cmds);
-            } else {
-                screen.push(ch); // X forwards the raw keystroke
-                let cmds = d.replay_and_inject(ch);
-                apply(&mut screen, &cmds);
-            }
-        }
+        feed(&mut d, &mut screen, seq);
+        screen
+    }
+
+    fn simulate_telex(seq: &str, keymap: bool) -> String {
+        let mut cfg = Config::default();
+        cfg.input_method = "telex".into();
+        let mut d = Daemon::new(
+            cfg,
+            PathBuf::from("/tmp/vietc_test_config.toml"),
+            Arc::new(AtomicBool::new(true)),
+        );
+        d.keymap_mode = keymap;
+        d.engine.set_enabled(true);
+        let mut screen = String::new();
+        feed(&mut d, &mut screen, seq);
         screen
     }
 
@@ -598,6 +640,32 @@ mod tests {
         assert_eq!(simulate(&format!("to6{BS}i")), "toi");
         // Backspacing the tone '1' reverts "tiếng" to "tiêng".
         assert_eq!(simulate(&format!("tie6ng1{BS}")), "tiêng");
+    }
+
+    #[test]
+    fn telex_cancel_survives_edits_and_replay() {
+        // Cancelling a Telex mark keeps the rest of the word literal, both in
+        // the X11 keymap replay (originals forwarded) and grab-style replay.
+        for keymap in [true, false] {
+            assert_eq!(
+                simulate_telex(&format!("x telee{BS}x "), keymap),
+                "x telx ",
+                "keymap={keymap}"
+            );
+            // Backspacing a composed mark drops the whole raw unit so the
+            // deleted character cannot come back as "ă" from the leftover "a".
+            assert_eq!(
+                simulate_telex(&format!("x aa{BS}w "), keymap),
+                "x w ",
+                "keymap={keymap}"
+            );
+        }
+    }
+
+    #[test]
+    fn telex_cancel_does_not_carry_to_next_word() {
+        // A fresh word after the separator uses Telex again.
+        assert_eq!(simulate_telex("telee aas ", true), "tele ấ ");
     }
 
     #[test]

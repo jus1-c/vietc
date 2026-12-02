@@ -146,6 +146,39 @@ impl Engine {
         (if did_flush { String::new() } else { last_output }, did_flush)
     }
 
+    /// Replay events through a fresh engine.
+    fn replay_into(
+        method: InputMethod,
+        macros: &HashMap<String, String>,
+        events: &EventStore,
+    ) -> Engine {
+        let mut engine = Engine::new(method);
+        for (shortcut, expansion) in macros {
+            engine.add_macro(shortcut.clone(), expansion.clone());
+        }
+
+        for event in events.iter() {
+            match event {
+                crate::event::InputEvent::KeyTyped(ch) => {
+                    let _ = engine.process_key(*ch);
+                }
+                crate::event::InputEvent::Backspace => {
+                    let _ = engine.process_key('\x08');
+                }
+                crate::event::InputEvent::Flush(_) => {
+                    engine.reset();
+                }
+                crate::event::InputEvent::Paste(text) => {
+                    for ch in text.chars() {
+                        let _ = engine.bamboo.process_key(ch);
+                    }
+                }
+            }
+        }
+
+        engine
+    }
+
     /// Replay events through a fresh engine, returning (expected_output, did_flush).
     /// This is the Event Sourcing equivalent of replay_keystrokes.
     pub fn replay_events(
@@ -153,52 +186,25 @@ impl Engine {
         macros: &HashMap<String, String>,
         events: &EventStore,
     ) -> (String, bool) {
-        let mut engine = Engine::new(method);
-        for (shortcut, expansion) in macros {
-            engine.add_macro(shortcut.clone(), expansion.clone());
-        }
-
-        let mut last_output = String::new();
-        let mut composing = String::new();
-
-        for event in events.iter() {
-            match event {
-                crate::event::InputEvent::KeyTyped(ch) => {
-                    let _ = engine.process_key(*ch);
-                    composing = engine.buffer();
-                    last_output = composing.clone();
-                }
-                crate::event::InputEvent::Backspace => {
-                    let _ = engine.process_key('\x08');
-                    composing = engine.buffer();
-                    last_output = composing.clone();
-                }
-                crate::event::InputEvent::Flush(_) => {
-                    if !composing.is_empty() {
-                        last_output = composing.clone();
-                    }
-                    composing.clear();
-                    engine.reset();
-                }
-                crate::event::InputEvent::Paste(text) => {
-                    for ch in text.chars() {
-                        if let Some(out) = engine.bamboo.process_key(ch) {
-                            composing = out;
-                        }
-                    }
-                    last_output = composing.clone();
-                }
-            }
-        }
-
+        let engine = Self::replay_into(method, macros, events);
         let output = engine.bamboo.get_output();
-        let output_is_empty = output.is_empty();
-        if !output.is_empty() {
-            last_output = output;
+        if output.is_empty() {
+            (String::new(), true)
+        } else {
+            (output, false)
         }
+    }
 
-        let did_flush = output_is_empty && composing.is_empty();
-        (if did_flush { String::new() } else { last_output }, did_flush)
+    /// Replay events and let the engine decide what the current word commits.
+    pub fn replay_word_to_commit(
+        method: InputMethod,
+        macros: &HashMap<String, String>,
+        events: &EventStore,
+        auto_restore: bool,
+    ) -> String {
+        let mut engine = Self::replay_into(method, macros, events);
+        engine.set_auto_restore(auto_restore);
+        engine.word_to_commit()
     }
 
     /// Event Sourcing + Command Pattern: replay events and return diff commands.
@@ -264,8 +270,14 @@ impl Engine {
         }
 
         if ch == '\x08' {
-            self.bamboo.pop_last();
-            let _ = self.raw_buffer.pop();
+            if let Some((output, raw_len)) = self.bamboo.pop_last() {
+                for _ in 0..raw_len {
+                    self.raw_buffer.pop();
+                }
+                if output.is_empty() {
+                    self.raw_buffer.clear();
+                }
+            }
             return None;
         }
 
@@ -287,24 +299,22 @@ impl Engine {
                 });
             }
 
-            let raw = self.raw_buffer.clone();
+            // Engine policy decides the committed word: a manually cancelled
+            // Telex word stays literal, otherwise auto-restore may revert an
+            // English-looking word to the raw keystrokes.
+            let to_commit = self.word_to_commit();
             self.reset();
-            if prev_len > 0 {
-                // Auto-restore: if the committed word is English / not valid
-                // Vietnamese, revert to the raw keystrokes the user typed. This
-                // genuinely changes the on-screen word, so a Replace is needed.
-                if self.auto_restore && Engine::should_restore_word(&previous, &raw) {
-                    return Some(EngineEvent::Replace {
-                        backspaces: prev_len,
-                        insert: raw,
-                    });
-                }
-                // Normal case: the composed word is already correctly on screen.
-                // Re-typing it would trigger a redundant backspace + retype that
-                // races against the separately-forwarded flush char, eating
-                // spaces and merging words. Finalize and let the flush char
-                // through untouched.
+            if prev_len > 0 && to_commit != previous {
+                return Some(EngineEvent::Replace {
+                    backspaces: prev_len,
+                    insert: to_commit,
+                });
             }
+            // Normal case: the composed word is already correctly on screen.
+            // Re-typing it would trigger a redundant backspace + retype that
+            // races against the separately-forwarded flush char, eating
+            // spaces and merging words. Finalize and let the flush char
+            // through untouched.
             return None;
         }
 
@@ -339,6 +349,20 @@ impl Engine {
         }
 
         None
+    }
+
+    /// The word that should be on screen when the current word is committed by
+    /// a separator. A manually cancelled Telex word stays literal; otherwise
+    /// auto-restore may revert an English-looking word to its raw keystrokes.
+    pub fn word_to_commit(&self) -> String {
+        let composed = self.bamboo.get_output();
+        if self.bamboo.is_literal() {
+            return composed;
+        }
+        if self.auto_restore && Engine::should_restore_word(&composed, &self.raw_buffer) {
+            return self.raw_buffer.clone();
+        }
+        composed
     }
 
     pub fn buffer(&self) -> String {

@@ -8,6 +8,9 @@ struct Transformation {
     mark_applied: Option<char>,
     tone_applied: Option<char>,
     is_upper: bool,
+    /// Number of raw keystrokes this composition unit consumed, so deleting
+    /// the unit also drops its raw keys (Telex "aa" → "â" consumes both).
+    raw_len: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +35,9 @@ pub struct BambooEngine {
     mode: Mode,
     macros: HashMap<String, String>,
     macro_buf: String,
+    /// Once a Telex transform is cancelled by repeating its key, the rest of
+    /// the word is typed literally until a separator, reset, or full delete.
+    literal_mode: bool,
 }
 
 impl BambooEngine {
@@ -42,6 +48,7 @@ impl BambooEngine {
             mode: Mode::Vietnamese,
             macros: HashMap::new(),
             macro_buf: String::new(),
+            literal_mode: false,
         }
     }
 
@@ -70,11 +77,17 @@ impl BambooEngine {
     pub fn reset(&mut self) {
         self.composition.clear();
         self.macro_buf.clear();
+        self.literal_mode = false;
     }
 
     pub fn process_key(&mut self, ch: char) -> Option<String> {
         if !self.mode.is_vn() {
             return Some(ch.to_string());
+        }
+
+        if self.literal_mode {
+            self.append_char(ch);
+            return Some(self.flatten());
         }
 
         let lower = ch.to_ascii_lowercase();
@@ -119,9 +132,17 @@ impl BambooEngine {
                             let u_idx = o_idx - 1;
                             let old_tone_o = self.composition[o_idx].tone_applied;
                             let was_upper = self.composition[u_idx].is_upper;
+                            let (u_raw, o_raw) = if self.rules.method == InputMethod::Telex {
+                                (
+                                    self.composition[u_idx].raw_len,
+                                    self.composition[o_idx].raw_len + 1,
+                                )
+                            } else {
+                                (1, 1)
+                            };
                             self.composition.drain(u_idx..=o_idx);
-                            self.composition.insert(u_idx, Transformation { base_char: 'ư', mark_applied: Some('ư'), tone_applied: old_tone_o, is_upper: was_upper });
-                            self.composition.insert(u_idx + 1, Transformation { base_char: 'ơ', mark_applied: Some('ơ'), tone_applied: None, is_upper: false });
+                            self.composition.insert(u_idx, Transformation { base_char: 'ư', mark_applied: Some('ư'), tone_applied: old_tone_o, is_upper: was_upper, raw_len: u_raw });
+                            self.composition.insert(u_idx + 1, Transformation { base_char: 'ơ', mark_applied: Some('ơ'), tone_applied: None, is_upper: false, raw_len: o_raw });
                             return Some(self.flatten());
                         }
                     }
@@ -151,6 +172,9 @@ impl BambooEngine {
                 {
                     self.composition[u_idx].base_char = 'ư';
                     self.composition[u_idx].mark_applied = Some('ư');
+                    if self.rules.method == InputMethod::Telex {
+                        self.composition[u_idx].raw_len += 1;
+                    }
                     return Some(self.flatten());
                 }
             }
@@ -187,6 +211,11 @@ impl BambooEngine {
         let result_chars: Vec<char> = result.chars().collect();
         let was_upper = self.composition[idx].is_upper;
         let old_tone = self.composition[idx].tone_applied;
+        let consumed = if self.rules.method == InputMethod::Telex {
+            self.composition[idx].raw_len + 1
+        } else {
+            1
+        };
 
         // Replace the char at idx with result chars
         self.composition.remove(idx);
@@ -196,6 +225,7 @@ impl BambooEngine {
                 mark_applied: Some(ch),
                 tone_applied: old_tone,
                 is_upper: was_upper && i == 0,
+                raw_len: if i + 1 == result_chars.len() { consumed } else { 1 },
             });
         }
     }
@@ -209,12 +239,17 @@ impl BambooEngine {
         self.flatten()
     }
 
-    pub fn pop_last(&mut self) -> Option<String> {
-        if self.composition.pop().is_some() {
-            Some(self.flatten())
-        } else {
-            None
+    pub fn pop_last(&mut self) -> Option<(String, usize)> {
+        let popped = self.composition.pop()?;
+        // Deleting the whole word also ends the literal lock.
+        if self.composition.is_empty() {
+            self.literal_mode = false;
         }
+        Some((self.flatten(), popped.raw_len))
+    }
+
+    pub fn is_literal(&self) -> bool {
+        self.literal_mode
     }
 
     pub fn undo_telex_transform(&mut self, trigger: char, raw: &str) -> Option<TelexUndo> {
@@ -223,24 +258,36 @@ impl BambooEngine {
         }
 
         let trigger = trigger.to_ascii_lowercase();
-        if raw.chars().last().map(|last| last.to_ascii_lowercase()) == Some(trigger) {
+        let raw_lower = raw.to_ascii_lowercase();
+        let repeated = raw_lower.chars().last() == Some(trigger);
+
+        // Repeating the same tone key removes the tone it applied.
+        if repeated {
             for transformation in self.composition.iter_mut().rev() {
                 if transformation.tone_applied == Some(trigger) {
                     transformation.tone_applied = None;
+                    self.literal_mode = true;
                     return Some(TelexUndo::AppendTrigger);
                 }
             }
         }
 
-        let raw = raw.to_ascii_lowercase();
+        // If this key would apply a new mark (e.g. the "w" of "uo" → "ươ"),
+        // it is composing, not cancelling an earlier mark.
+        if self.find_mark_backtrack(trigger).is_some() {
+            return None;
+        }
+
+        // Cancel the active mark produced by repeating this source key, even
+        // when consonants were typed between the marked letter and the repeat
+        // (têl + e → tele). The rest of the word becomes literal.
         for rule in &self.rules.mark_rules {
             let Some(undo_behavior) = rule.undo_behavior else {
                 continue;
             };
-            if !rule.pattern.ends_with(trigger) || !has_active_mark_pattern(&raw, &rule.pattern) {
+            if !rule.pattern.ends_with(trigger) {
                 continue;
             }
-
             let Some(base_char) = rule.pattern.chars().next() else {
                 continue;
             };
@@ -258,6 +305,7 @@ impl BambooEngine {
                         base_char
                     };
                     transformation.mark_applied = None;
+                    self.literal_mode = true;
                     return Some(match undo_behavior {
                         UndoBehavior::AppendTrigger => TelexUndo::AppendTrigger,
                         UndoBehavior::ConsumeTrigger => TelexUndo::ConsumeTrigger,
@@ -279,6 +327,7 @@ impl BambooEngine {
             mark_applied: None,
             tone_applied: None,
             is_upper: ch.is_uppercase(),
+            raw_len: 1,
         });
     }
 
@@ -395,14 +444,6 @@ impl BambooEngine {
 
         output
     }
-}
-
-fn has_active_mark_pattern(raw: &str, pattern: &str) -> bool {
-    let Some(pattern_start) = raw.rfind(pattern) else {
-        return false;
-    };
-    let suffix = &raw[pattern_start + pattern.len()..];
-    !suffix.chars().any(|ch| matches!(ch, 'a' | 'e' | 'i' | 'o' | 'u' | 'y'))
 }
 
 fn is_vowel(ch: char) -> bool {
