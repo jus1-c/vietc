@@ -130,6 +130,18 @@ start_enabled = true            # Tự bật khi đăng nhập
 grab = true                     # Chiếm quyền evdev trực tiếp
 deduplicate_keys = false        # Cho phép gõ chữ kép Telex (aa, ee, dd)
 
+# Ghi đè phương thức xuất theo từng ứng dụng. Dùng `smooth` khi một ô nhập
+# Chromium (thanh địa chỉ/omnibox) bị nhân đôi ký tự khi chèn tiếng Việt
+# (ví dụ `aa` hiển thị `aâ`): VietC chèn một ký tự neo vô hình (U+202F) qua
+# cùng kênh Wayland với chữ thay thế, xóa qua uinput (số phím xóa + 1), rồi
+# gõ chữ mới. Tốn thêm 1 phím xóa cho mỗi lần thay thế.
+# `app_id` khớp chính xác (không phân biệt hoa/thường) với class/app-id của
+# ứng dụng đang focus (`google-chrome-dev` và `kitty` KHÔNG khớp
+# `google-chrome`).
+# [[output_overrides]]
+# app_id = "google-chrome"
+# method = "smooth"
+
 [auto_restore]
 enabled = true                  # Tự động phục hồi từ tiếng Anh khi nhấn dấu cách
 trigger_keys = ["space", "escape"]
@@ -143,6 +155,35 @@ enabled = false                 # Ghi nhớ trạng thái theo từng ứng dụ
 "vs" = "với"
 "ng" = "người"
 ```
+
+### Phương thức xuất `smooth` (theo từng ứng dụng)
+
+Bình thường VietC chèn chữ thay thế bằng cách xóa các ký tự đã gõ rồi gửi từ
+mới qua kênh văn bản Wayland (`wtype`), dùng clipboard làm phương án dự phòng.
+Một số ô nhập Chromium — nổi bật nhất là thanh địa chỉ/omnibox — bị nhân đôi
+ký tự trong quá trình này (`aa` hiển thị `aâ`).
+
+Với các ứng dụng đó, đặt override:
+
+```toml
+[[output_overrides]]
+app_id = "google-chrome"
+method = "smooth"
+```
+
+`smooth` mô phỏng "Uinput (Smooth)" của fcitx5-lotus: VietC chèn một ký tự
+neo vô hình (`U+202F`) qua cùng kênh văn bản với chữ thay thế, xóa cả neo lẫn
+chữ đã gõ qua uinput (`backspaces + 1`), rồi gõ chữ mới. **Chi phí:** thêm 1
+phím xóa cho mỗi lần thay thế. Không bao giờ rơi về clipboard sau khi đã bắt
+đầu xóa, và nếu bất kỳ bước nào thất bại, việc thay thế dừng lại (không phát
+lại lệnh xóa, không dán vào ô đang focus).
+
+`app_id` khớp chính xác với class/app-id của cửa sổ đang focus, không phân biệt
+hoa/thường (`Google-Chrome` khớp `google-chrome`; `google-chrome-dev` và
+`kitty` không khớp). Không có override hoặc `method = "default"` giữ nguyên hành
+vi hiện tại. `smooth` yêu cầu phiên Wayland có `wtype`; nếu runtime không đáp
+ứng được, vấn đề được ghi log một lần và VietC tự động quay về `default` để
+việc gõ tiếp tục bình thường.
 
 ---
 

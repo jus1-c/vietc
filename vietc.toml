@@ -28,6 +28,22 @@ auto_ibus = true
 ibus_engine = false
 controller_mode = false
 
+# Per-app output-method overrides.
+# Some Chromium inputs (the omnibox/address bar) duplicate a character when a
+# Vietnamese replacement is injected (e.g. `aa` renders `aâ`). For those apps,
+# `smooth` commits an invisible anchor (U+202F) through the same Wayland text
+# channel as the replacement, deletes `backspaces + 1` via uinput, then types
+# the replacement — at the cost of one extra backspace per replacement.
+#   - `app_id` matches the focused app's class/app-id EXACTLY, case-insensitive
+#     (`Google-Chrome` matches `google-chrome`; `google-chrome-dev` and
+#     `kitty` do not). No substring/window-title matching.
+#   - `method` accepts `default` (the historical path, used when no rule
+#     matches) or `smooth`. Any other value, a duplicate app_id (after
+#     lowercase normalisation), or an empty app_id is a config load error.
+# [[output_overrides]]
+# app_id = "google-chrome"
+# method = "smooth"
+
 [auto_restore]
 enabled = true
 trigger_keys = [

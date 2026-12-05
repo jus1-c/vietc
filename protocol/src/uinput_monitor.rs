@@ -4,7 +4,8 @@ use std::os::unix::io::AsRawFd;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use super::inject::{InjectResult, KeyInjector};
+use super::inject::{run_smooth_replacement, InjectResult, KeyInjector, OutputMethod};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 /// How long to wait after the last Unicode paste before restoring the user's
 /// real clipboard. Each paste pushes this deadline back, so a burst of typing
@@ -62,6 +63,9 @@ struct ClipState {
 pub struct UinputInjector {
     file: File,
     clip: Arc<ClipState>,
+    /// Currently selected output method (`OutputMethod::Default` unless a
+    /// per-app `[[output_overrides]]` rule selected `Smooth`).
+    output_method: AtomicU8,
 }
 
 unsafe impl Send for UinputInjector {}
@@ -143,6 +147,7 @@ impl UinputInjector {
         Ok(Self {
             file,
             clip,
+            output_method: AtomicU8::new(0),
         })
     }
 
@@ -236,9 +241,9 @@ impl UinputInjector {
         }
     }
 
-    fn send_backspaces(&self, count: usize) {
+    fn send_backspaces(&self, count: usize) -> bool {
         if count == 0 {
-            return;
+            return true;
         }
         for idx in 0..count {
             let events = [
@@ -270,23 +275,34 @@ impl UinputInjector {
             unsafe {
                 let ptr = events.as_ptr() as *const u8;
                 let len = events.len() * std::mem::size_of::<input_event>();
-                let _ = libc::write(
+                let written = libc::write(
                     self.file.as_raw_fd() as libc::c_int,
                     ptr as *const libc::c_void,
                     len,
                 );
+                if written < 0 {
+                    eprintln!(
+                        "[vietc] uinput backspace write failed: {}",
+                        std::io::Error::last_os_error()
+                    );
+                    return false;
+                }
             }
             if idx + 1 < count {
                 std::thread::sleep(std::time::Duration::from_millis(2));
             }
         }
+        true
     }
 }
 
 impl KeyInjector for UinputInjector {
     fn send_backspace(&self) -> InjectResult {
-        self.send_backspaces(1);
-        InjectResult::Success
+        if self.send_backspaces(1) {
+            InjectResult::Success
+        } else {
+            InjectResult::Failed
+        }
     }
 
     fn send_key_event(&self, keycode: u16, value: i32) -> InjectResult {
@@ -311,17 +327,39 @@ impl KeyInjector for UinputInjector {
     }
 
     fn send_string(&self, s: &str) -> InjectResult {
-        // ASCII characters: inject directly via uinput keycodes
+        let smooth = self.output_method() == OutputMethod::Smooth;
         let is_ascii = s.chars().all(|c| char_to_linux_keycode(c).is_some());
 
-        if is_ascii {
+        // ASCII outside smooth mode: inject directly via uinput keycodes
+        // (unchanged historical behaviour).
+        if is_ascii && !smooth {
             for ch in s.chars() {
                 self.send_char(ch);
             }
             return InjectResult::Success;
         }
 
-        // Fallback: clipboard copy + paste
+        // Smooth output: commit through the Wayland wtype text channel — the
+        // same channel the anchor was sent on, so a smooth frame is never
+        // split across two text channels. No clipboard fallback here: after
+        // deletion has begun, pasting would go into whatever field now has
+        // focus.
+        if smooth {
+            if std::env::var("WAYLAND_DISPLAY").is_ok() {
+                if self.send_wtype_text(s) {
+                    return InjectResult::Success;
+                }
+                eprintln!(
+                    "[vietc] send_string failed for '{}' (wtype unavailable)",
+                    s.escape_default()
+                );
+                return InjectResult::Failed;
+            }
+            eprintln!("[vietc] send_string failed for '{}' (no Wayland session)", s.escape_default());
+            return InjectResult::Failed;
+        }
+
+        // Default (historical) fallback: clipboard copy + paste.
         if !self.paste_via_clipboard(s) {
             eprintln!(
                 "[vietc] send_string failed for '{}' (clipboard unavailable)",
@@ -354,6 +392,32 @@ impl KeyInjector for UinputInjector {
         let mut st = self.clip.inner.lock().unwrap();
         st.active_window = window_class.to_lowercase();
         InjectResult::Success
+    }
+
+    fn set_output_method(&self, method: OutputMethod) -> InjectResult {
+        // Smooth commits the anchor and text through the Wayland `wtype`
+        // channel; without a Wayland session there is no way to do it without
+        // the clipboard, so reject here (once, at selection time) instead of
+        // failing every replacement.
+        if method == OutputMethod::Smooth && std::env::var("WAYLAND_DISPLAY").is_err() {
+            eprintln!("[vietc] smooth output requested but not on a Wayland session (wtype unavailable)");
+            return InjectResult::NotSupported;
+        }
+        let value = match method {
+            OutputMethod::Default => 0,
+            OutputMethod::Smooth => 1,
+        };
+        self.output_method.store(value, Ordering::Relaxed);
+        InjectResult::Success
+    }
+}
+
+impl UinputInjector {
+    fn output_method(&self) -> OutputMethod {
+        match self.output_method.load(Ordering::Relaxed) {
+            1 => OutputMethod::Smooth,
+            _ => OutputMethod::Default,
+        }
     }
 }
 
@@ -473,6 +537,58 @@ impl UinputInjector {
     /// paste (Ctrl+V via uinput) is the last resort and also stays on the
     /// uinput channel for backspaces.
     fn inject_replacement_atomic(&self, backspaces: usize, text: &str) -> InjectResult {
+        match self.output_method() {
+            OutputMethod::Smooth => self.inject_replacement_smooth(backspaces, text),
+            OutputMethod::Default => self.inject_replacement_default(backspaces, text),
+        }
+    }
+
+    /// Smooth (fcitx5-lotus "Uinput (Smooth)" style) Unicode replacement,
+    /// used to work around Chromium omnibox/address-bar character duplication
+    /// (e.g. `aa` rendering `aâ`).
+    fn inject_replacement_smooth(&self, backspaces: usize, text: &str) -> InjectResult {
+        // Smooth needs the Wayland text channel (wtype) for both the anchor and
+        // the replacement text — without it there is no way to commit Unicode
+        // without the clipboard, so reject before touching anything.
+        if std::env::var("WAYLAND_DISPLAY").is_err() {
+            eprintln!(
+                "[vietc] smooth output requested but not on a Wayland session (wtype unavailable)"
+            );
+            return InjectResult::NotSupported;
+        }
+        run_smooth_replacement(self, backspaces, text)
+    }
+
+    /// Run one `wtype` invocation on the Wayland virtual keyboard with the same
+    /// args as the replacement path (Chromium/Wayland Shift_L workaround + 2ms
+    /// transition sleep). Returns whether wtype exited successfully.
+    fn send_wtype_text(&self, text: &str) -> bool {
+        let mut cmd = Self::user_cmd("wtype");
+        cmd.args(["-s", "2", "-P", "Shift_L", "-p", "Shift_L", "--", text]);
+        cmd.stdout(std::process::Stdio::null());
+        cmd.stderr(std::process::Stdio::null());
+        match cmd.status() {
+            Ok(status) if status.success() => true,
+            Ok(status) => {
+                eprintln!("[vietc] wtype exited with {}", status);
+                false
+            }
+            Err(e) => {
+                eprintln!("[vietc] wtype spawn failed: {}", e);
+                false
+            }
+        }
+    }
+
+    /// Default (historical) replacement: empty text deletes only; pure ASCII
+    /// (including newline) goes via uinput batch on a single channel; Unicode
+    /// backspaces via uinput, text via wtype (Wayland) when available, with
+    /// clipboard as the last resort.
+    /// Verified: wtype -k BackSpace alone leaves Omawrite's "Nguye" undeleted
+    /// (clipboard still "Nguye" after 5 wtype BackSpaces), while uinput
+    /// BackSpace correctly deletes and subsequent wtype -- "rùa" yields correct
+    /// "rùa" without "rrùa" duplication.
+    fn inject_replacement_default(&self, backspaces: usize, text: &str) -> InjectResult {
         if text.is_empty() {
             if backspaces > 0 {
                 self.send_backspaces(backspaces);
@@ -495,10 +611,6 @@ impl UinputInjector {
             return InjectResult::Success;
         }
 
-        // Unicode: backspaces via uinput (reliable for Qt Omawrite, where wtype BackSpace is ignored),
-        // text via wtype (Wayland) when available. Verified: wtype -k BackSpace alone leaves Omawrite's
-        // "Nguye" undeleted (clipboard still "Nguye" after 5 wtype BackSpaces), while uinput BackSpace
-        // correctly deletes and subsequent wtype -- "rùa" yields correct "rùa" without "rrùa" duplication.
         let is_wayland = std::env::var("WAYLAND_DISPLAY").is_ok();
         if is_wayland {
             if backspaces > 0 {
@@ -506,22 +618,8 @@ impl UinputInjector {
                 std::thread::sleep(std::time::Duration::from_millis(8));
             }
 
-            let mut cmd = Self::user_cmd("wtype");
-            // Chromium/Wayland workaround (prefix harmless Shift_L tap) +
-            // 2ms transition sleep (-s 2) to prevent orphaned key-release repeats on Hyprland.
-            cmd.args(["-s", "2", "-P", "Shift_L", "-p", "Shift_L", "--", text]);
-            cmd.stdout(std::process::Stdio::null());
-            cmd.stderr(std::process::Stdio::null());
-            match cmd.status() {
-                Ok(status) if status.success() => {
-                    return InjectResult::Success;
-                }
-                Ok(status) => {
-                    eprintln!("[vietc] wtype exited with {}", status);
-                }
-                Err(e) => {
-                    eprintln!("[vietc] wtype spawn failed: {}", e);
-                }
+            if self.send_wtype_text(text) {
+                return InjectResult::Success;
             }
 
             // wtype failed — backspaces already sent via uinput, fallback to clipboard

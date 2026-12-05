@@ -15,7 +15,7 @@ use crate::event::{
     is_toggle_combination_state, is_toggle_key, is_vn_control_key, key_to_char,
     ModifierToggle,
 };
-use crate::inject::{create_injector, execute_commands};
+use crate::inject::{apply_output_method, create_injector, execute_commands};
 use crate::log::log_info;
 use crate::signal::SIGNAL_EXIT;
 use crate::commands::OutputCommand;
@@ -312,6 +312,14 @@ pub fn run_with_evdev(
     display: display::DisplayServer,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut injector = create_injector(display)?;
+
+    // Resolve the per-app output method once per focus. `apply_output_method`
+    // logs a single "smooth unsupported" warning when needed and falls back to
+    // `Default`, so typing keeps working.
+    {
+        let class = shared_window_class.lock().unwrap().clone();
+        apply_output_method(&*injector, &daemon.config, &class);
+    }
 
     let mut any_grabbed = false;
     if daemon.grab_enabled && !devices.is_empty() {
@@ -647,8 +655,12 @@ pub fn run_with_evdev(
                                 ch.escape_default(),
                                 commands
                             ));
+                            // Resolve the output method once per replacement from the
+                            // app captured before injecting, then execute.
+                            let active_window_class = shared_window_class.lock().unwrap().clone();
+                            apply_output_method(&*injector, &daemon.config, &active_window_class);
+                            execute_commands(&*injector, &commands);
                         }
-                        execute_commands(&*injector, &commands);
                     }
                 } else {
                     if is_navigation_key(key) {
@@ -862,6 +874,13 @@ pub fn run_with_evdev(
                                 if rshift {
                                     injector.send_key_event(54, 0);
                                 }
+                                // Resolve the output method once per replacement from
+                                // the app captured before injecting, then execute.
+                                apply_output_method(
+                                    &*injector,
+                                    &daemon.config,
+                                    &active_window_class,
+                                );
                                 execute_commands(&*injector, &commands);
                                 if lshift {
                                     injector.send_key_event(42, 1);

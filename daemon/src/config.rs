@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 
 use serde::Deserialize;
+use vietc_protocol::inject::OutputMethod;
 
 /// One position in the native mode cycle. `En` is the engine-off state; `Vni`
 /// and `Telex` are the Vietnamese input methods.
@@ -77,6 +78,49 @@ where
         cycle.push(mode);
     }
     Ok(cycle)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputOverride {
+    /// Normalised (trimmed, lowercased) app id/class to match exactly.
+    pub app_id: String,
+    pub method: OutputMethod,
+}
+
+fn deserialize_output_overrides<'de, D>(deserializer: D) -> Result<Vec<OutputOverride>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::Error;
+
+    #[derive(Deserialize)]
+    struct Raw {
+        app_id: String,
+        method: String,
+    }
+
+    let raws = Vec::<Raw>::deserialize(deserializer)?;
+    let mut out = Vec::with_capacity(raws.len());
+    let mut seen = HashSet::new();
+    for raw in raws {
+        let app_id = raw.app_id.trim().to_lowercase();
+        if app_id.is_empty() {
+            return Err(D::Error::custom(
+                "output_overrides: app_id must not be empty",
+            ));
+        }
+        if !seen.insert(app_id.clone()) {
+            return Err(D::Error::custom(format!(
+                "output_overrides: duplicate app_id: {}",
+                app_id
+            )));
+        }
+        let method = OutputMethod::from_name(&raw.method).ok_or_else(|| {
+            D::Error::custom(format!("output_overrides: unknown method: {}", raw.method))
+        })?;
+        out.push(OutputOverride { app_id, method });
+    }
+    Ok(out)
 }
 
 #[derive(Debug, Deserialize)]
@@ -159,6 +203,16 @@ pub struct Config {
     /// Set to `false` to force the legacy X11/evdev path.
     #[serde(default = "default_true")]
     pub auto_ibus: bool,
+
+    /// Per-app output-method overrides (e.g. use the `smooth` Unicode path in
+    /// Chromium's omnibox). `app_id` is matched exactly (case-insensitive)
+    /// against the focused window's class/app-id; absent rules default to
+    /// `OutputMethod::Default`.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_output_overrides"
+    )]
+    pub output_overrides: Vec<OutputOverride>,
 }
 
 fn default_dedup_window_ms() -> u64 {
@@ -365,6 +419,22 @@ fn default_vietnamese_apps() -> Vec<String> {
 }
 
 impl Config {
+    /// Resolve the output method for the focused app id/class. Matching is
+    /// exact and case-insensitive; an empty or unknown app id/class always
+    /// falls back to `OutputMethod::Default`. `google-chrome-dev` and `kitty`
+    /// never match a `google-chrome` rule because the whole string must equal.
+    pub fn output_method_for(&self, app_id: &str) -> OutputMethod {
+        let norm = app_id.trim().to_lowercase();
+        if norm.is_empty() {
+            return OutputMethod::Default;
+        }
+        self.output_overrides
+            .iter()
+            .find(|o| o.app_id == norm)
+            .map(|o| o.method)
+            .unwrap_or(OutputMethod::Default)
+    }
+
     pub fn load() -> Result<Self, Box<dyn std::error::Error>> {
         let paths = [
             dirs().map(|d| d.join("vietc").join("config.toml")),
@@ -430,6 +500,7 @@ impl Default for Config {
             deduplicate_two_back: false,
             deduplicate_window_ms: default_dedup_window_ms(),
             auto_ibus: true,
+            output_overrides: Vec::new(),
         }
     }
 }
@@ -816,5 +887,123 @@ toggle_method_key = "shift"
         let parsed: Config = toml::from_str("").unwrap();
         assert!(parsed.grab);
         assert!(!parsed.deduplicate_keys);
+    }
+
+    #[test]
+    fn output_overrides_valid_parse() {
+        let toml = r#"
+[[output_overrides]]
+app_id = "google-chrome"
+method = "smooth"
+
+[[output_overrides]]
+app_id = "firefox"
+method = "default"
+"#;
+        let config: Config = toml::from_str(toml).unwrap();
+        assert_eq!(config.output_overrides.len(), 2);
+        assert_eq!(config.output_overrides[0].app_id, "google-chrome");
+        assert_eq!(
+            config.output_overrides[0].method,
+            OutputMethod::Smooth
+        );
+        assert_eq!(config.output_overrides[1].app_id, "firefox");
+        assert_eq!(config.output_overrides[1].method, OutputMethod::Default);
+    }
+
+    #[test]
+    fn output_overrides_unknown_method_is_load_error() {
+        let toml = r#"
+[[output_overrides]]
+app_id = "google-chrome"
+method = "clipboard"
+"#;
+        let result = toml::from_str::<Config>(toml);
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains("unknown method"), "got: {err}");
+    }
+
+    #[test]
+    fn output_overrides_duplicate_app_id_is_load_error() {
+        // Duplicates after lowercase normalisation, even with different casing.
+        let toml = r#"
+[[output_overrides]]
+app_id = "google-chrome"
+method = "smooth"
+
+[[output_overrides]]
+app_id = "Google-Chrome"
+method = "default"
+"#;
+        let result = toml::from_str::<Config>(toml);
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains("duplicate app_id"), "got: {err}");
+    }
+
+    #[test]
+    fn output_overrides_empty_app_id_is_load_error() {
+        let toml = r#"
+[[output_overrides]]
+app_id = ""
+method = "smooth"
+"#;
+        let result = toml::from_str::<Config>(toml);
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains("app_id must not be empty"), "got: {err}");
+    }
+
+    #[test]
+    fn output_overrides_absent_means_default() {
+        let config: Config = toml::from_str("").unwrap();
+        assert!(config.output_overrides.is_empty());
+        assert_eq!(config.output_method_for("google-chrome"), OutputMethod::Default);
+        assert_eq!(config.output_method_for(""), OutputMethod::Default);
+        assert_eq!(config.output_method_for("kitty"), OutputMethod::Default);
+
+        let def = Config::default();
+        assert!(def.output_overrides.is_empty());
+        assert_eq!(def.output_method_for("google-chrome"), OutputMethod::Default);
+    }
+
+    #[test]
+    fn output_method_matcher_exact_case_insensitive() {
+        let config: Config = toml::from_str(
+            r#"
+[[output_overrides]]
+app_id = "google-chrome"
+method = "smooth"
+"#,
+        )
+        .unwrap();
+
+        // Exact hit, case-insensitive.
+        assert_eq!(
+            config.output_method_for("google-chrome"),
+            OutputMethod::Smooth
+        );
+        assert_eq!(
+            config.output_method_for("Google-Chrome"),
+            OutputMethod::Smooth
+        );
+        assert_eq!(
+            config.output_method_for("GOOGLE-CHROME"),
+            OutputMethod::Smooth
+        );
+        // Near misses must NOT match (exact, no substring).
+        assert_eq!(
+            config.output_method_for("google-chrome-dev"),
+            OutputMethod::Default
+        );
+        assert_eq!(
+            config.output_method_for("chrome"),
+            OutputMethod::Default
+        );
+        assert_eq!(
+            config.output_method_for("kitty"),
+            OutputMethod::Default
+        );
+        // Empty app class → default.
+        assert_eq!(config.output_method_for(""), OutputMethod::Default);
+        assert_eq!(config.output_method_for("   "), OutputMethod::Default);
     }
 }
