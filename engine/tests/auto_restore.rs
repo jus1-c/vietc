@@ -180,6 +180,42 @@ fn telex_cancel_targets_the_repeated_mark() {
 }
 
 #[test]
+fn telex_repeat_cancels_a_mark_within_one_syllable_cluster() {
+    // "abdo w" gives "abdơ": the w turned the o into ơ, and the a is a
+    // separate syllable (a | bdo). A second w repeats the key that just made
+    // ơ, so it must cancel that mark instead of backtracking into the earlier
+    // syllable and applying ă there.
+    for auto_restore in [true, false] {
+        let label = if auto_restore { "on" } else { "off" };
+        assert_eq!(typed("abdow", auto_restore), "abdơ", "auto-restore {label}");
+        assert_eq!(
+            typed("abdoww", auto_restore),
+            "abdow",
+            "auto-restore {label}: second w cancels ơ"
+        );
+        assert_eq!(
+            typed("abdowww", auto_restore),
+            "abdoww",
+            "auto-restore {label}: word stays literal"
+        );
+        assert_eq!(
+            typed("abdoww ", auto_restore),
+            "abdow ",
+            "auto-restore {label}: separator keeps the literal word"
+        );
+    }
+}
+
+#[test]
+fn telex_repeat_still_cancels_the_last_mark_in_a_cluster() {
+    // Within one syllable the repeat cancels the mark that key produced, not
+    // an earlier one: "đươ" then w → the ơ is cancelled, not the ư.
+    assert_eq!(typed("dduwoww ", true), "đưow ");
+    // A repeat that would compose a new mark keeps composing ("uo" + w).
+    assert_eq!(typed("dduwowngf ", true), "đường ");
+}
+
+#[test]
 fn replay_word_to_commit_tracks_pasted_raw_text() {
     let mut events = EventStore::new();
     events.push(InputEvent::Paste("cargo".into()));

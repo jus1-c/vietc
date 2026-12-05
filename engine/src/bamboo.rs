@@ -272,13 +272,53 @@ impl BambooEngine {
         let raw_lower = raw.to_ascii_lowercase();
         let repeated = raw_lower.chars().last() == Some(trigger);
 
-        // Repeating the same tone key removes the tone it applied.
+        // Repeating the same tone key removes the tone it applied. This must
+        // be decided before the "would this key compose a new mark?" check
+        // below: a repeated trigger cancels the mark it already applied even
+        // when an earlier syllable also has a matching pair ("abdo|w" then w
+        // must undo ơ, not compose ă onto the first a).
         if repeated {
             for transformation in self.composition.iter_mut().rev() {
                 if transformation.tone_applied == Some(trigger) {
                     transformation.tone_applied = None;
                     self.literal_mode = true;
                     return Some(TelexUndo::AppendTrigger);
+                }
+            }
+
+            for transformation in self.composition.iter_mut().rev() {
+                if transformation.tone_applied.is_some() {
+                    continue;
+                }
+                let Some(mark) = transformation
+                    .mark_applied
+                    .map(|ch| ch.to_ascii_lowercase())
+                else {
+                    continue;
+                };
+                if let Some(rule) = self.rules.mark_rules.iter().find(|rule| {
+                    rule.undo_behavior.is_some()
+                        && rule.pattern.ends_with(trigger)
+                        && rule
+                            .result
+                            .chars()
+                            .next()
+                            .map(|ch| ch.to_ascii_lowercase())
+                            == Some(mark)
+                }) {
+                    let base_char = rule.pattern.chars().next()?;
+                    let undo_behavior = rule.undo_behavior.unwrap();
+                    transformation.base_char = if transformation.is_upper {
+                        base_char.to_ascii_uppercase()
+                    } else {
+                        base_char
+                    };
+                    transformation.mark_applied = None;
+                    self.literal_mode = true;
+                    return Some(match undo_behavior {
+                        UndoBehavior::AppendTrigger => TelexUndo::AppendTrigger,
+                        UndoBehavior::ConsumeTrigger => TelexUndo::ConsumeTrigger,
+                    });
                 }
             }
         }
