@@ -116,11 +116,12 @@ Tệp cấu hình lưu tại: `~/.config/vietc/config.toml`
 ```toml
 input_method = "telex"          # "telex" hoặc "vni"
 # Phím `w` trơn (không đánh dấu nguyên âm) gõ ra `ư` (chỉ Telex):
-#   "everywhere" -> luôn thành `ư` (mặc định, giống "Telex W" của upstream).
-#   "non_start"  -> trừ đầu từ, để từ tiếng Anh bắt đầu bằng `w` sống sót.
-#   "disabled"   -> `w` giữ nguyên là `w`.
+#   "non_start"  -> trừ đầu từ, để từ tiếng Anh bắt đầu bằng `w` sống sót. Mặc định.
+#   "everywhere" -> luôn thành `ư` (giống "Telex W" của upstream). Tương đương true.
+#   "disabled"   -> `w` giữ nguyên là `w`. Tương đương false.
+# Cũng nhận boolean: `w2u = false` để tắt hẳn.
 # `w` có đánh dấu nguyên âm không bị ảnh hưởng: `uw` -> `ư`, `ow` -> `ơ`, `aw` -> `ă`.
-# w2u = "everywhere"
+# w2u = "non_start"
 # mode_cycle = ["en", "telex"]  # Vòng chuyển mode; bỏ trống giữ EN → VNI → Telex
 toggle_key = "space"            # Ctrl+Space bật/tắt tiếng Việt (khi nhấn Space)
                                 # "shift": Ctrl+Shift bật/tắt khi nhả phím đầu tiên;

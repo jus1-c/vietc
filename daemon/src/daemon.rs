@@ -644,6 +644,22 @@ mod tests {
         simulate_telex_w2u(seq, keymap, "everywhere")
     }
 
+    /// Drive a sequence through a daemon whose config came from a TOML string,
+    /// so a test proves the whole chain: file text -> Config -> engine.
+    fn simulate_telex_config(seq: &str, toml_text: &str) -> String {
+        let cfg: Config = toml::from_str(toml_text).expect("test config parses");
+        let mut d = Daemon::new(
+            cfg,
+            PathBuf::from("/tmp/vietc_test_config.toml"),
+            Arc::new(AtomicBool::new(true)),
+        );
+        d.keymap_mode = true;
+        d.engine.set_enabled(true);
+        let mut screen = String::new();
+        feed(&mut d, &mut screen, seq);
+        screen
+    }
+
     fn simulate_telex_w2u(seq: &str, keymap: bool, w2u: &str) -> String {
         let mut cfg = Config::default();
         cfg.input_method = "telex".into();
@@ -681,6 +697,49 @@ mod tests {
         assert_eq!(simulate(&format!("to6{BS}i")), "toi");
         // Backspacing the tone '1' reverts "tiếng" to "tiêng".
         assert_eq!(simulate(&format!("tie6ng1{BS}")), "tiêng");
+    }
+
+    #[test]
+    fn config_turns_the_w2u_rule_off_and_on() {
+        // `w2u = false` must keep a plain `w` as a letter, and `true` must type
+        // `ư` — through the real config parser, not a hand-built Config.
+        let base = "input_method = \"telex\"\n";
+        assert_eq!(
+            simulate_telex_config("nhw ", &format!("{base}w2u = false\n")),
+            "nhw ",
+            "w2u = false"
+        );
+        assert_eq!(
+            simulate_telex_config("nhw ", &format!("{base}w2u = \"disabled\"\n")),
+            "nhw ",
+            "w2u = disabled"
+        );
+        assert_eq!(
+            simulate_telex_config("nhw ", &format!("{base}w2u = true\n")),
+            "như ",
+            "w2u = true"
+        );
+        assert_eq!(
+            simulate_telex_config("nhw ", &format!("{base}w2u = \"everywhere\"\n")),
+            "như ",
+            "w2u = everywhere"
+        );
+        // The default keeps a word-initial `w` as a letter; `everywhere` eats it.
+        assert_eq!(simulate_telex_config("was ", base), "wá ", "default mode");
+        assert_eq!(
+            simulate_telex_config("was ", &format!("{base}w2u = true\n")),
+            "ứa ",
+            "everywhere eats the word-initial w"
+        );
+        // With auto-restore on, the default mode hands ordinary English back.
+        assert_eq!(
+            simulate_telex_config(
+                "was ",
+                &format!("{base}[auto_restore]\nenabled = true\n")
+            ),
+            "was ",
+            "default mode with auto-restore"
+        );
     }
 
     #[test]

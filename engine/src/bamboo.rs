@@ -46,6 +46,7 @@ impl W2uMode {
         match name.trim().to_ascii_lowercase().as_str() {
             "non_start" | "nonstart" => W2uMode::NonStart,
             "everywhere" | "always" | "on" | "true" => W2uMode::Everywhere,
+            "disabled" | "off" | "false" | "none" => W2uMode::Disabled,
             _ => W2uMode::Disabled,
         }
     }

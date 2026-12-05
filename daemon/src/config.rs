@@ -129,10 +129,11 @@ pub struct Config {
     #[serde(default = "default_input_method")]
     pub input_method: String,
 
-    /// When a plain `w` that marks no vowel types `ư` instead (Telex only):
-    /// `non_start` (default: keep a `w` that starts a word, so English words
-    /// survive), `everywhere` (upstream "Telex W") or `disabled`.
-    #[serde(default = "default_w2u")]
+    /// When a plain `w` that marks no vowel types `ư` instead (Telex only).
+    /// Accepts `true`/`false` or a mode name: `non_start` (default: keep a `w`
+    /// that starts a word, so English words survive), `everywhere` (upstream
+    /// "Telex W") or `disabled`/`false` (turn the rule off).
+    #[serde(default = "default_w2u", deserialize_with = "deserialize_w2u")]
     pub w2u: String,
 
     /// Order the native toggle walks through. Names are lowercase: `en`,
@@ -315,6 +316,28 @@ fn default_input_method() -> String {
 }
 fn default_w2u() -> String {
     "non_start".into()
+}
+
+/// `w2u` takes a mode name or a bare boolean, so `w2u = false` turns the rule
+/// off instead of failing to parse (a daemon that cannot parse its config does
+/// not start). Unknown names keep the engine's fallback (`disabled`).
+fn deserialize_w2u<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Value {
+        Bool(bool),
+        Name(String),
+    }
+
+    Ok(match Value::deserialize(deserializer)? {
+        Value::Bool(true) => "everywhere".into(),
+        Value::Bool(false) => "disabled".into(),
+        Value::Name(name) if name.trim().is_empty() => default_w2u(),
+        Value::Name(name) => name,
+    })
 }
 fn default_toggle_key() -> String {
     "space".into()
@@ -623,9 +646,10 @@ fn is_ubuntu_wayland_session() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vietc_engine::W2uMode;
 
     #[test]
-    fn w2u_defaults_to_everywhere_and_parses_the_other_modes() {
+    fn w2u_defaults_to_non_start_and_accepts_names_or_booleans() {
         let default: Config = toml::from_str("").expect("empty config");
         // Word-initial `w` must survive by default, or common English words
         // break: `was` → `ứa`, `own` → `ơn`, `cow` → `cơ`.
@@ -636,6 +660,38 @@ mod tests {
 
         let non_start: Config = toml::from_str("w2u = \"non_start\"").expect("non_start");
         assert_eq!(non_start.w2u, "non_start");
+
+        let everywhere: Config =
+            toml::from_str("w2u = \"everywhere\"").expect("everywhere");
+        assert_eq!(everywhere.w2u, "everywhere");
+
+        // A bare boolean turns the rule off / on without a mode name.
+        let off: Config = toml::from_str("w2u = false").expect("w2u = false");
+        assert_eq!(off.w2u, "disabled");
+        assert_eq!(W2uMode::from_name(&off.w2u), W2uMode::Disabled);
+
+        let on: Config = toml::from_str("w2u = true").expect("w2u = true");
+        assert_eq!(on.w2u, "everywhere");
+
+        // Every spelling of "off" must actually disable the engine rule.
+        for off_text in ["w2u = false", "w2u = \"disabled\"", "w2u = \"off\""] {
+            let config: Config = toml::from_str(off_text).expect(off_text);
+            assert_eq!(
+                W2uMode::from_name(&config.w2u),
+                W2uMode::Disabled,
+                "{off_text}"
+            );
+        }
+        // And every spelling of "on" must enable it, so the flag cannot silently
+        // fall back to the default.
+        for on_text in ["w2u = true", "w2u = \"everywhere\"", "w2u = \"on\""] {
+            let config: Config = toml::from_str(on_text).expect(on_text);
+            assert_eq!(
+                W2uMode::from_name(&config.w2u),
+                W2uMode::Everywhere,
+                "{on_text}"
+            );
+        }
     }
 
     #[test]
