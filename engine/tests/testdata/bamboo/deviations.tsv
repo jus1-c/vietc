@@ -1,9 +1,9 @@
 method	keys	w2u	upstream	vietc	reason
 telex	ww	everywhere	w	uw	upstream collapses a doubled w after the w2u horn; vietc undoes the horn back to a literal u and keeps the second w
 telex	stress	disabled	stress	stres	a manually cancelled Telex word stays literal in vietc, so auto-restore never applies; upstream restores it
+telex	banana	everywhere	banana	banna	vietc pairs letters up to 5 apart for a mark, so "banana" is rewritten (bân → banna); upstream leaves the word untouched
 telex	wwork	everywhere	work	uwork	upstream collapses a doubled w after the w2u horn; vietc undoes the horn back to a literal u and keeps the second w
 telex	hoaf	disabled	hòa	hoà	vietc uses the traditional tone style (hoà); this upstream row expects the modern style (hòa)
-telex	giamaf	everywhere	giầm	giàma	upstream puts the tone on the second vowel whenever a coda follows (giầm); vietc keeps the cluster's own target
 telex	catr	everywhere	catr	cảt	upstream refuses a mark or tone that would make the syllable invalid; vietc applies it so unfinished words still compose (abdo + w → abdơ, tele → têl)
 telex	tosos	everywhere	tôs	tốs	upstream undoes the tone when the tone key repeats after the cluster changed (tôs); vietc keeps the tone and types the key literally (tốs)
 telex	wiw	everywhere	uiw	ưiw	upstream's telex_w preset cancels the first `w` back to `u` and keeps the second as `w`; vietc keeps the first `w` as `ư` and types the second literally, because the repeat only cancels inside one syllable

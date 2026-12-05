@@ -158,3 +158,29 @@ fn tone_lands_on_a_marked_second_vowel() {
     // the tone still belongs on the second vowel.
     assert_eq!(vni("hua8ng2"), "huằng");
 }
+
+/// Regression: a repeated mark key typed after the coda still reaches its
+/// letter, so the tone key can follow. "khongo"/"khonog" must give "không"
+/// like "khoong" does — the doubled `o` is not always a typo.
+#[test]
+fn a_doubled_mark_key_after_the_coda_still_marks_the_vowel() {
+    for keys in ["khoong", "khongo", "khonog"] {
+        assert_eq!(telex(keys), "không", "{keys}");
+        assert_eq!(committed(InputMethod::Telex, keys), "không", "{keys} committed");
+    }
+    // The three spellings agree for a tone too.
+    for keys in ["khoongf", "khongof", "khonogf"] {
+        assert_eq!(telex(keys), "khồng", "{keys}");
+    }
+    for keys in ["khoongs", "khongos", "khonogs"] {
+        assert_eq!(telex(keys), "khống", "{keys}");
+    }
+    // A two-letter coda is where the doubled key stops reaching: with `ng` in
+    // between the extra o can no longer tell which syllable it belongs to
+    // ("toonog" -> "tonog"), so only the words that really work are pinned here.
+    assert_eq!(telex("toong"), "tông");
+    // The doubled vowel across another vowel stays literal when it cannot form
+    // a syllable: an English word keeps its keys instead of turning into "ngôa".
+    assert_eq!(telex("ngoao"), "ngoao");
+    assert_eq!(telex("ngoawngf"), "ngoằng");
+}

@@ -316,20 +316,18 @@ impl BambooEngine {
             for ch in self.mark_source_chars(idx) {
                 let seq = format!("{}{}", ch, lower);
                 if let Some(rule) = self.rules.mark_rules.iter().find(|rule| seq == rule.pattern) {
-                    // The vowels o and a only double the letter right before
-                    // them. Reaching back over another vowel turns an English
-                    // word into an invalid one ("ngoa" + o must stay "ngoao",
-                    // not become "ngôa"). Other doubled keys keep the flexible
-                    // reach they always had ("têl" from "tele").
-                    let doubled_vowel = matches!(lower, 'o' | 'a');
-                    // (only the same-letter pair is restricted, not a different
-                    // letter that also maps to this key)
-                    if doubled_vowel && ch == lower && offset > 0 {
-                        break;
-                    }
                     let candidate = (idx, rule.pattern.clone(), rule.result.clone());
                     if self.marked_syllable_is_valid(idx, &rule.result) {
                         return Some(candidate);
+                    }
+                    // A doubled o/a is a typo unless that same letter sits right
+                    // before the key: across another vowel it turns a word into
+                    // an invalid one ("ngoa" + o must stay "ngoao", not become
+                    // "ngôa"). An English word keeps its keys, which
+                    // auto-restore then reverts ("khongo" -> "khongo").
+                    let doubled_vowel = matches!(lower, 'o' | 'a');
+                    if doubled_vowel && ch == lower && offset > 0 {
+                        break;
                     }
                     nearest.get_or_insert(candidate);
                     break;
