@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 /// Characters that flush the current word and start a new one.
 pub fn is_flush_char(ch: char) -> bool {
     matches!(
@@ -123,6 +125,190 @@ pub fn is_toggle_combination_state(key_state: &evdev::AttributeSet<evdev::Key>, 
     };
 
     key_state.contains(target)
+}
+
+/// Modifier-chord kinds supported by `ModifierToggle`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModifierChordKind {
+    /// `toggle_key = "ctrl"`: a bare Ctrl press/release toggles.
+    Ctrl,
+    /// `toggle_key = "shift"`: Ctrl+Shift chord.
+    CtrlShift,
+    /// `toggle_key = "alt"`: Ctrl+Alt chord.
+    CtrlAlt,
+}
+
+/// Watches the modifier-only hotkey used by `toggle_key = "shift" | "alt" |
+/// "ctrl"`. The chord keys are always forwarded to the compositor by the
+/// caller; this only decides *when* the mode toggle fires:
+///
+/// - The candidate arms when every chord key is held (Ctrl+Shift, Ctrl+Alt,
+///   or bare Ctrl).
+/// - Any other key pressed while the chord is held — a letter, a navigation
+///   key, or a third modifier — cancels the candidate.
+/// - If nothing cancelled it, the toggle fires exactly once, on the first
+///   release of a chord key, and re-arms only after every chord key is
+///   released (so bounce re-presses never double-toggle).
+///
+/// `observe` returns `true` only to request one `Daemon::toggle_method()`
+/// call; it never decides whether a key event is consumed or forwarded.
+#[derive(Debug, Default)]
+pub struct ModifierToggle {
+    kind: Option<ModifierChordKind>,
+    /// Chord classes currently held (0 = class A, 1 = class B).
+    held_classes: [bool; 2],
+    /// Non-chord keys currently held on any observed device.
+    other_held: HashSet<u16>,
+    /// True once every chord class has been held in the current cycle.
+    formed: bool,
+    /// Set by an outside key press; never cleared until the chord clears.
+    cancelled: bool,
+    /// Set once the toggle fired in this cycle (one fire per cycle).
+    fired: bool,
+}
+
+impl ModifierToggle {
+    pub fn new(toggle_key: &str) -> Self {
+        let kind = match toggle_key.to_lowercase().as_str() {
+            "ctrl" => Some(ModifierChordKind::Ctrl),
+            "shift" => Some(ModifierChordKind::CtrlShift),
+            "alt" => Some(ModifierChordKind::CtrlAlt),
+            _ => None,
+        };
+        Self {
+            kind,
+            ..Self::default()
+        }
+    }
+
+    /// Clear all transient chord state (used on config reload / device loss).
+    pub fn reset(&mut self) {
+        self.held_classes = [false; 2];
+        self.other_held.clear();
+        self.formed = false;
+        self.cancelled = false;
+        self.fired = false;
+    }
+
+    /// Whether this observer is active for the configured `toggle_key`
+    /// (i.e. one of `shift`/`ctrl`/`alt`).
+    pub fn enabled(&self) -> bool {
+        self.kind.is_some()
+    }
+
+    /// Observe one raw key event. Returns `true` when the mode toggle should
+    /// fire (exactly once, on the first release of the chord keys).
+    pub fn observe(&mut self, key: evdev::Key, value: i32) -> bool {
+        let Some(kind) = self.kind else {
+            return false;
+        };
+        match value {
+            1 => {
+                self.on_press(key, kind);
+                false
+            }
+            0 => self.on_release(key, kind),
+            _ => false, // autorepeat: never affects chord state
+        }
+    }
+
+    fn on_press(&mut self, key: evdev::Key, kind: ModifierChordKind) {
+        match modifier_chord_class(key, kind) {
+            Some(class) => {
+                // A press with no chord key down starts a fresh cycle.
+                if !self.held_classes[0] && !self.held_classes[1] {
+                    self.formed = false;
+                    self.cancelled = false;
+                    self.fired = false;
+                }
+                self.held_classes[class] = true;
+                // The candidate forms when every chord class is held. If any
+                // other key was already down (e.g. T before Ctrl+Shift), this
+                // is not a clean modifier-only hotkey — cancel it.
+                if !self.formed && self.chord_complete(kind) {
+                    self.formed = true;
+                    if !self.other_held.is_empty() {
+                        self.cancelled = true;
+                    }
+                }
+            }
+            None => {
+                self.other_held.insert(key.code());
+                // Any extra key pressed while a chord is held cancels the
+                // candidate — but never after the toggle already fired.
+                if (self.held_classes[0] || self.held_classes[1]) && !self.fired {
+                    self.cancelled = true;
+                }
+            }
+        }
+    }
+
+    fn on_release(&mut self, key: evdev::Key, kind: ModifierChordKind) -> bool {
+        let mut fire = false;
+        match modifier_chord_class(key, kind) {
+            Some(class) => {
+                self.held_classes[class] = false;
+                // First release of a chord key fires the toggle exactly once —
+                // only if the candidate fully formed and nothing intervened.
+                if self.formed && !self.cancelled && !self.fired {
+                    self.fired = true;
+                    fire = true;
+                }
+                // Every chord key released: the cycle ends and a fresh chord
+                // may be armed again.
+                if !self.held_classes[0] && !self.held_classes[1] {
+                    self.formed = false;
+                    self.cancelled = false;
+                    self.fired = false;
+                }
+            }
+            None => {
+                self.other_held.remove(&key.code());
+            }
+        }
+        fire
+    }
+
+    fn chord_complete(&self, kind: ModifierChordKind) -> bool {
+        match kind {
+            ModifierChordKind::Ctrl => self.held_classes[0],
+            ModifierChordKind::CtrlShift | ModifierChordKind::CtrlAlt => {
+                self.held_classes[0] && self.held_classes[1]
+            }
+        }
+    }
+}
+
+/// Map a key to its chord class index for the given chord kind. Class 0 is
+/// Ctrl, class 1 is Shift (CtrlShift) or Alt (CtrlAlt); any other key —
+/// including Meta and any modifier outside the chord — maps to `None`.
+fn modifier_chord_class(key: evdev::Key, kind: ModifierChordKind) -> Option<usize> {
+    let is_ctrl =
+        key == evdev::Key::KEY_LEFTCTRL || key == evdev::Key::KEY_RIGHTCTRL;
+    let is_shift =
+        key == evdev::Key::KEY_LEFTSHIFT || key == evdev::Key::KEY_RIGHTSHIFT;
+    let is_alt = key == evdev::Key::KEY_LEFTALT || key == evdev::Key::KEY_RIGHTALT;
+    match kind {
+        ModifierChordKind::Ctrl => is_ctrl.then_some(0),
+        ModifierChordKind::CtrlShift => {
+            if is_ctrl {
+                Some(0)
+            } else if is_shift {
+                Some(1)
+            } else {
+                None
+            }
+        }
+        ModifierChordKind::CtrlAlt => {
+            if is_ctrl {
+                Some(0)
+            } else if is_alt {
+                Some(1)
+            } else {
+                None
+            }
+        }
+    }
 }
 
 pub fn key_to_char(key: evdev::Key) -> Option<char> {

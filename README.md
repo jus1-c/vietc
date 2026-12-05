@@ -102,7 +102,7 @@ curl -fsSL https://raw.githubusercontent.com/vndangkhoa/vietc/main/install.sh | 
 
 | Thao tác | Phím tắt / Lệnh |
 | :--- | :--- |
-| **Xoay vòng 3 chế độ** (ENG ➔ VNI ➔ TELEX) | **`Ctrl + Space`** / `Ctrl + Shift` (hoặc click icon khay hệ thống) |
+| **Xoay vòng 3 chế độ** (ENG ➔ VNI ➔ TELEX) | **`Ctrl + Space`** (bật/tắt khi nhấn Space) / **`Ctrl + Shift`** (bật/tắt khi nhả; cả hai modifier được forward, nên phím tắt `Ctrl+Shift+…` vẫn hoạt động) / click icon khay hệ thống |
 | **Kiểm tra trạng thái** | `vietcctl status` |
 | **Chuyển chế độ qua CLI** | `vietcctl method telex` / `vietcctl method vni` |
 | **Khởi động lại dịch vụ** | `systemctl --user restart vietc.service` |
@@ -116,7 +116,16 @@ Tệp cấu hình lưu tại: `~/.config/vietc/config.toml`
 ```toml
 input_method = "telex"          # "telex" hoặc "vni"
 # mode_cycle = ["en", "telex"]  # Vòng chuyển mode; bỏ trống giữ EN → VNI → Telex
-toggle_key = "space"            # Ctrl+Space bật/tắt tiếng Việt
+toggle_key = "space"            # Ctrl+Space bật/tắt tiếng Việt (khi nhấn Space)
+                                # "shift": Ctrl+Shift bật/tắt khi nhả phím đầu tiên;
+                                #   cả hai modifier được forward, nên phím tắt
+                                #   Ctrl+Shift+... không bao giờ đổi mode và vẫn đến
+                                #   được ứng dụng.
+                                # "ctrl": riêng Ctrl bật/tắt khi nhả.
+                                # "alt": Ctrl+Alt bật/tắt khi nhả phím đầu tiên.
+                                # Toggle dạng modifier chỉ kích hoạt khi không có phím
+                                #   khác được nhấn trong lúc giữ hợp âm (chữ, phím
+                                #   điều hướng hoặc modifier thứ ba sẽ hủy).
 start_enabled = true            # Tự bật khi đăng nhập
 grab = true                     # Chiếm quyền evdev trực tiếp
 deduplicate_keys = false        # Cho phép gõ chữ kép Telex (aa, ee, dd)

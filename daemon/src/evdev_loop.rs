@@ -13,6 +13,7 @@ use crate::event::{
     is_caps_lock_on, is_flush_char, is_modifier_held_shift, is_modifier_key,
     is_modifier_pressed, is_navigation_key, is_repeatable_navigation_key,
     is_toggle_combination_state, is_toggle_key, is_vn_control_key, key_to_char,
+    ModifierToggle,
 };
 use crate::inject::{create_injector, execute_commands};
 use crate::log::log_info;
@@ -379,6 +380,7 @@ pub fn run_with_evdev(
     let mut chord_guard = ChordGuard::default();
     let mut nav_guard = NavGuard::default();
     let mut cross_dedup = CrossInterfaceDedup::default();
+    let mut modifier_toggle = ModifierToggle::new(&daemon.config.toggle_key);
     let mut last_toggle_time: Option<Instant> = None;
     let mut last_active_window = String::new();
     let mut last_window_class = String::new();
@@ -468,6 +470,9 @@ pub fn run_with_evdev(
             daemon.reload_config();
             config_changed.store(false, Ordering::SeqCst);
             debug_logging = daemon.config.debug;
+            // A reload may change toggle_key; start observing from scratch so a
+            // half-pressed chord from before the reload never fires.
+            modifier_toggle = ModifierToggle::new(&daemon.config.toggle_key);
         }
 
         // Process events from whichever device(s) have data ready
@@ -543,19 +548,35 @@ pub fn run_with_evdev(
                     continue;
                 }
 
-                if value == 1
-                    && is_toggle_key(key, &daemon.config.toggle_key)
-                    && is_toggle_combination_state(&eff_key_state, &daemon.config.toggle_key)
-                {
-                    device_states[i].consumed_keys.insert(keycode);
-                    let debounced = last_toggle_time
-                        .map(|t| now.saturating_duration_since(t) < TOGGLE_DEBOUNCE_WINDOW)
-                        .unwrap_or(false);
-                    if !debounced {
-                        last_toggle_time = Some(now);
-                        daemon.toggle_method();
+                // Modifier-only chord hotkeys (toggle_key = shift|ctrl|alt):
+                // observe every key — the toggle fires on the first release of
+                // the chord keys, only when no other key was pressed while they
+                // were held. The chord keys themselves are never consumed here:
+                // they flow through the normal modifier/navigation paths below,
+                // so Ctrl+Shift+… shortcuts keep reaching the compositor.
+                if modifier_toggle.observe(key, value) {
+                    daemon.toggle_method();
+                }
+
+                if !modifier_toggle.enabled() {
+                    // Space/CapsLock toggle: only the non-modifier completing key
+                    // may trigger/consume; Ctrl arriving after Space/CapsLock is
+                    // forwarded untouched (e.g. Ctrl+Space with Space first).
+                    if value == 1
+                        && !is_modifier_key(key)
+                        && is_toggle_key(key, &daemon.config.toggle_key)
+                        && is_toggle_combination_state(&eff_key_state, &daemon.config.toggle_key)
+                    {
+                        device_states[i].consumed_keys.insert(keycode);
+                        let debounced = last_toggle_time
+                            .map(|t| now.saturating_duration_since(t) < TOGGLE_DEBOUNCE_WINDOW)
+                            .unwrap_or(false);
+                        if !debounced {
+                            last_toggle_time = Some(now);
+                            daemon.toggle_method();
+                        }
+                        continue;
                     }
-                    continue;
                 }
 
                 if value == 1 && daemon.config.deduplicate_keys {
@@ -916,6 +937,9 @@ pub fn run_with_evdev(
                 known_paths.remove(&path);
                 log_info(&format!("[vietc] Device disconnected/removed: {}", name));
             }
+            // The device that held a modifier chord is gone; its releases will
+            // never arrive, so clear the candidate to avoid a stuck toggle.
+            modifier_toggle.reset();
         }
     }
 }
@@ -1277,5 +1301,371 @@ mod tests {
             nav.handle_nav_key(0, home, 2, &mut consumed, t2 + Duration::from_millis(600)),
             (ChordAction::Drop, false)
         );
+    }
+
+    // ---------------------------------------------------------------------
+    // ModifierToggle: Ctrl+Shift / Ctrl+Alt / Ctrl hotkeys never steal the
+    // chord from the compositor. Toggle fires exactly once, on the first
+    // release of the chord keys, only if no other key was pressed while the
+    // chord was held. All modifier down/up events are forwarded to the app.
+    // ---------------------------------------------------------------------
+
+    #[test]
+    fn modifier_toggle_only_fires_once_on_release() {
+        // All four press/release orders toggle exactly once, on the first
+        // release of a chord key, and never again during the same chord.
+        let orders: [Vec<(u16, i32)>; 4] = [
+            vec![(29, 1), (42, 1), (42, 0), (29, 0)],
+            vec![(29, 1), (42, 1), (29, 0), (42, 0)],
+            vec![(42, 1), (29, 1), (42, 0), (29, 0)],
+            vec![(42, 1), (29, 1), (29, 0), (42, 0)],
+        ];
+        for order in orders {
+            let mut toggle = ModifierToggle::new("shift");
+            let mut fires = Vec::new();
+            for (code, value) in &order {
+                fires.push(toggle.observe(evdev::Key(*code), *value));
+            }
+            // Exactly one fire, on the first release (index 2).
+            assert_eq!(
+                fires.iter().filter(|f| **f).count(),
+                1,
+                "order {order:?}"
+            );
+            assert_eq!(fires[2], true, "order {order:?}");
+            assert_eq!(fires[3], false, "order {order:?}");
+        }
+    }
+
+    #[test]
+    fn modifier_toggle_cancels_on_third_key() {
+        let mut toggle = ModifierToggle::new("shift");
+        let k = |k| evdev::Key(k);
+
+        // Ctrl down, Shift down -> armed. Letter T down cancels.
+        assert_eq!(toggle.observe(k(29), 1), false);
+        assert_eq!(toggle.observe(k(42), 1), false);
+        assert_eq!(toggle.observe(k(20), 1), false); // KEY_T
+        assert_eq!(toggle.observe(k(42), 0), false); // release: no toggle
+        assert_eq!(toggle.observe(k(29), 0), false);
+        assert_eq!(toggle.observe(k(20), 0), false); // T released
+        // Fresh chord now still works normally.
+        assert_eq!(toggle.observe(k(29), 1), false);
+        assert_eq!(toggle.observe(k(42), 1), false);
+        assert_eq!(toggle.observe(k(42), 0), true);
+        assert_eq!(toggle.observe(k(29), 0), false);
+
+        // Navigation key (KEY_LEFT) cancels too.
+        let mut toggle = ModifierToggle::new("shift");
+        assert_eq!(toggle.observe(k(29), 1), false);
+        assert_eq!(toggle.observe(k(42), 1), false);
+        assert_eq!(toggle.observe(k(105), 1), false); // KEY_LEFT
+        assert_eq!(toggle.observe(k(29), 0), false);
+        assert_eq!(toggle.observe(k(42), 0), false);
+
+        // A third modifier (Alt) cancels the candidate.
+        let mut toggle = ModifierToggle::new("shift");
+        assert_eq!(toggle.observe(k(29), 1), false);
+        assert_eq!(toggle.observe(k(42), 1), false);
+        assert_eq!(toggle.observe(k(56), 1), false); // KEY_LEFTALT
+        assert_eq!(toggle.observe(k(42), 0), false);
+        assert_eq!(toggle.observe(k(29), 0), false);
+    }
+
+    #[test]
+    fn modifier_toggle_cancels_if_key_already_held_at_chord_formation() {
+        let mut toggle = ModifierToggle::new("shift");
+        let k = |k| evdev::Key(k);
+
+        // T already held; then Ctrl down, Shift down, releases -> no toggle.
+        assert_eq!(toggle.observe(k(20), 1), false); // KEY_T held first
+        assert_eq!(toggle.observe(k(29), 1), false);
+        assert_eq!(toggle.observe(k(42), 1), false);
+        assert_eq!(toggle.observe(k(29), 0), false);
+        assert_eq!(toggle.observe(k(42), 0), false);
+        assert_eq!(toggle.observe(k(20), 0), false);
+    }
+
+    #[test]
+    fn modifier_toggle_requires_both_chord_keys_for_alt() {
+        let mut toggle = ModifierToggle::new("alt");
+        let k = |k| evdev::Key(k);
+
+        // Ctrl alone does nothing for alt config.
+        assert_eq!(toggle.observe(k(29), 1), false);
+        assert_eq!(toggle.observe(k(29), 0), false);
+
+        // Ctrl+Alt chord.
+        assert_eq!(toggle.observe(k(29), 1), false);
+        assert_eq!(toggle.observe(k(56), 1), false);
+        assert_eq!(toggle.observe(k(56), 0), true);
+        assert_eq!(toggle.observe(k(29), 0), false);
+
+        // Ctrl+Shift is not the alt chord.
+        let mut toggle = ModifierToggle::new("alt");
+        assert_eq!(toggle.observe(k(29), 1), false);
+        assert_eq!(toggle.observe(k(42), 1), false);
+        assert_eq!(toggle.observe(k(42), 0), false);
+        assert_eq!(toggle.observe(k(29), 0), false);
+    }
+
+    #[test]
+    fn modifier_toggle_ctrl_value_uses_ctrl_alone() {
+        let mut toggle = ModifierToggle::new("ctrl");
+        let k = |k| evdev::Key(k);
+
+        // Ctrl down then up toggles once; Shift does not.
+        assert_eq!(toggle.observe(k(29), 1), false);
+        assert_eq!(toggle.observe(k(29), 0), true);
+        assert_eq!(toggle.observe(k(42), 1), false);
+        assert_eq!(toggle.observe(k(42), 0), false);
+
+        // Third key while Ctrl held cancels.
+        let mut toggle = ModifierToggle::new("ctrl");
+        assert_eq!(toggle.observe(k(29), 1), false);
+        assert_eq!(toggle.observe(k(20), 1), false);
+        assert_eq!(toggle.observe(k(29), 0), false);
+    }
+
+    #[test]
+    fn modifier_toggle_resets_on_reload() {
+        let mut toggle = ModifierToggle::new("shift");
+        let k = |k| evdev::Key(k);
+
+        assert_eq!(toggle.observe(k(29), 1), false);
+        assert_eq!(toggle.observe(k(42), 1), false);
+
+        // Config reload (reload_config) recreates the observer from scratch.
+        let mut toggle = ModifierToggle::new("shift");
+
+        // A fresh observer must not remember the old chord.
+        assert_eq!(toggle.observe(k(42), 0), false);
+        assert_eq!(toggle.observe(k(29), 0), false);
+
+        // And a fresh chord still works.
+        assert_eq!(toggle.observe(k(29), 1), false);
+        assert_eq!(toggle.observe(k(42), 1), false);
+        assert_eq!(toggle.observe(k(29), 0), true);
+    }
+
+    #[test]
+    fn modifier_toggle_resets_on_device_reset() {
+        let mut toggle = ModifierToggle::new("shift");
+        let k = |k| evdev::Key(k);
+
+        assert_eq!(toggle.observe(k(29), 1), false);
+        assert_eq!(toggle.observe(k(42), 1), false);
+
+        // Device reset (e.g. removed) clears candidate state.
+        toggle.reset();
+
+        assert_eq!(toggle.observe(k(42), 0), false);
+        assert_eq!(toggle.observe(k(29), 0), false);
+    }
+
+    #[test]
+    fn modifier_toggle_ignores_unknown_values() {
+        let mut toggle = ModifierToggle::new("capslock");
+        let k = |k| evdev::Key(k);
+        // Never toggles; all events are forwarded/neutral.
+        assert_eq!(toggle.observe(k(29), 1), false);
+        assert_eq!(toggle.observe(k(42), 1), false);
+        assert_eq!(toggle.observe(k(42), 0), false);
+        assert_eq!(toggle.observe(k(29), 0), false);
+    }
+
+    #[test]
+    fn modifier_toggle_bounces_never_double_fire() {
+        let mut toggle = ModifierToggle::new("shift");
+        let k = |k| evdev::Key(k);
+
+        assert_eq!(toggle.observe(k(29), 1), false);
+        assert_eq!(toggle.observe(k(42), 1), false);
+        // First release fires once.
+        assert_eq!(toggle.observe(k(29), 0), true);
+        // Bounce re-press before the other chord key lifts does not fire again.
+        assert_eq!(toggle.observe(k(29), 1), false);
+        assert_eq!(toggle.observe(k(42), 0), false);
+        assert_eq!(toggle.observe(k(29), 0), false);
+        // Fresh chord fires normally after everything is released.
+        assert_eq!(toggle.observe(k(29), 1), false);
+        assert_eq!(toggle.observe(k(42), 1), false);
+        assert_eq!(toggle.observe(k(42), 0), true);
+        assert_eq!(toggle.observe(k(29), 0), false);
+    }
+
+    // Simulated grabbed-branch pipeline: mirrors the event loop's decisions
+    // for the modifier-toggle paths — modifiers are always forwarded raw,
+    // printable/navigation keys become atomic taps, and ModifierToggle
+    // decides whether to request Daemon::toggle_method().
+    struct GrabSim {
+        toggle: ModifierToggle,
+        forwarded: Vec<(u16, i32)>,
+        toggles: usize,
+    }
+
+    impl GrabSim {
+        fn new(toggle_key: &str) -> Self {
+            GrabSim {
+                toggle: ModifierToggle::new(toggle_key),
+                forwarded: Vec::new(),
+                toggles: 0,
+            }
+        }
+
+        fn key(&mut self, code: u16, value: i32) {
+            let key = evdev::Key(code);
+            if is_modifier_key(key) && (value == 1 || value == 0) {
+                // Modifier down/up events always reach the compositor.
+                self.forwarded.push((code, value));
+            } else if value == 1 && (key_to_char(key).is_some() || is_navigation_key(key)) {
+                // Printable/navigation keys are delivered as atomic taps.
+                self.forwarded.push((code, 1));
+                self.forwarded.push((code, 0));
+            } else if value == 0 && !key_to_char(key).is_some() && !is_navigation_key(key) {
+                self.forwarded.push((code, 0));
+            }
+            // value == 2 (autorepeat) is dropped by the guards.
+            if self.toggle.observe(key, value) {
+                self.toggles += 1;
+            }
+        }
+    }
+
+    #[test]
+    fn grabbed_pipeline_forward_all_ctrl_shift_down_up_orders() {
+        // Order 1: Ctrl down, Shift down, Shift up, Ctrl up.
+        let mut sim = GrabSim::new("shift");
+        sim.key(29, 1);
+        sim.key(42, 1);
+        sim.key(42, 0);
+        sim.key(29, 0);
+        assert_eq!(sim.forwarded, vec![(29, 1), (42, 1), (42, 0), (29, 0)]);
+        assert_eq!(sim.toggles, 1);
+
+        // Order 2: Ctrl down, Shift down, Ctrl up, Shift up.
+        let mut sim = GrabSim::new("shift");
+        sim.key(29, 1);
+        sim.key(42, 1);
+        sim.key(29, 0);
+        sim.key(42, 0);
+        assert_eq!(sim.forwarded, vec![(29, 1), (42, 1), (29, 0), (42, 0)]);
+        assert_eq!(sim.toggles, 1);
+
+        // Order 3: Shift down, Ctrl down, Shift up, Ctrl up.
+        let mut sim = GrabSim::new("shift");
+        sim.key(42, 1);
+        sim.key(29, 1);
+        sim.key(42, 0);
+        sim.key(29, 0);
+        assert_eq!(sim.forwarded, vec![(42, 1), (29, 1), (42, 0), (29, 0)]);
+        assert_eq!(sim.toggles, 1);
+
+        // Order 4: Shift down, Ctrl down, Ctrl up, Shift up.
+        let mut sim = GrabSim::new("shift");
+        sim.key(42, 1);
+        sim.key(29, 1);
+        sim.key(29, 0);
+        sim.key(42, 0);
+        assert_eq!(sim.forwarded, vec![(42, 1), (29, 1), (29, 0), (42, 0)]);
+        assert_eq!(sim.toggles, 1);
+    }
+
+    #[test]
+    fn grabbed_pipeline_ctrl_shift_t_and_ctrl_shift_left_no_toggle() {
+        // Ctrl+Shift+T: all keys forwarded, no toggle.
+        let mut sim = GrabSim::new("shift");
+        sim.key(29, 1);
+        sim.key(42, 1);
+        sim.key(20, 1); // T
+        sim.key(20, 0);
+        sim.key(42, 0);
+        sim.key(29, 0);
+        assert_eq!(sim.toggles, 0);
+        assert_eq!(
+            sim.forwarded,
+            vec![(29, 1), (42, 1), (20, 1), (20, 0), (42, 0), (29, 0)]
+        );
+
+        // Ctrl+Shift+Left: navigation key forwarded as atomic tap, no toggle.
+        let mut sim = GrabSim::new("shift");
+        sim.key(29, 1);
+        sim.key(42, 1);
+        sim.key(105, 1); // Left
+        sim.key(105, 0);
+        sim.key(42, 0);
+        sim.key(29, 0);
+        assert_eq!(sim.toggles, 0);
+        assert_eq!(
+            sim.forwarded,
+            vec![(29, 1), (42, 1), (105, 1), (105, 0), (42, 0), (29, 0)]
+        );
+    }
+
+    #[test]
+    fn grabbed_pipeline_ctrl_shift_third_modifier_no_toggle_and_all_forwarded() {
+        let mut sim = GrabSim::new("shift");
+        sim.key(29, 1);
+        sim.key(42, 1);
+        sim.key(56, 1); // Alt
+        sim.key(56, 0);
+        sim.key(42, 0);
+        sim.key(29, 0);
+        assert_eq!(sim.toggles, 0);
+        assert_eq!(
+            sim.forwarded,
+            vec![(29, 1), (42, 1), (56, 1), (56, 0), (42, 0), (29, 0)]
+        );
+    }
+
+    #[test]
+    fn grabbed_pipeline_ctrl_shift_hold_and_autorepeat_no_toggle_until_release() {
+        let mut sim = GrabSim::new("shift");
+        sim.key(29, 1);
+        sim.key(42, 1);
+        // Long hold with autorepeat; no toggle while held, repeats dropped.
+        sim.key(42, 2);
+        sim.key(42, 2);
+        sim.key(29, 2);
+        assert_eq!(sim.toggles, 0);
+        sim.key(29, 0);
+        assert_eq!(sim.toggles, 1);
+        sim.key(42, 0);
+        assert_eq!(sim.toggles, 1);
+        assert_eq!(sim.forwarded, vec![(29, 1), (42, 1), (29, 0), (42, 0)]);
+    }
+
+    #[test]
+    fn grabbed_pipeline_ctrl_shift_key_already_held_cancels() {
+        // T already held when the chord forms: no toggle, T still delivered.
+        let mut sim = GrabSim::new("shift");
+        sim.key(20, 1); // T held before chord
+        sim.key(29, 1);
+        sim.key(42, 1);
+        sim.key(42, 0);
+        sim.key(29, 0);
+        sim.key(20, 0);
+        assert_eq!(sim.toggles, 0);
+        assert_eq!(
+            sim.forwarded,
+            vec![(20, 1), (20, 0), (29, 1), (42, 1), (42, 0), (29, 0)]
+        );
+    }
+
+    #[test]
+    fn grabbed_pipeline_ctrl_shift_fires_once_then_rearms_after_full_release() {
+        let mut sim = GrabSim::new("shift");
+        sim.key(29, 1);
+        sim.key(42, 1);
+        sim.key(42, 0);
+        sim.key(29, 0);
+        assert_eq!(sim.toggles, 1);
+
+        // Re-arm after both released.
+        sim.key(29, 1);
+        sim.key(42, 1);
+        sim.key(29, 0);
+        sim.key(42, 0);
+        assert_eq!(sim.toggles, 2);
     }
 }
