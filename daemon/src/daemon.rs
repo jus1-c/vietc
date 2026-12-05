@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use vietc_engine::{Engine, EngineEvent, EventStore, InputEvent, InputMethod};
+use vietc_engine::{Engine, EngineEvent, EventStore, InputEvent, InputMethod, W2uMode};
 
 use crate::app_state::AppStateManager;
 use crate::commands::OutputCommand;
@@ -69,6 +69,7 @@ impl Daemon {
         let mut engine = Engine::new(method);
         engine.set_enabled(start_enabled);
         engine.set_auto_restore(config.auto_restore.enabled);
+        engine.set_w2u_mode(W2uMode::from_name(&config.w2u));
         engine_enabled.store(start_enabled, Ordering::SeqCst);
 
         for (shortcut, expansion) in &config.macros {
@@ -416,10 +417,11 @@ impl Daemon {
 
         self.event_store.push(InputEvent::KeyTyped(ch));
 
-        let (new_output, did_flush) = Engine::replay_events(
+        let (new_output, did_flush) = Engine::replay_events_with_w2u(
             method,
             &self.config.macros,
             &self.event_store,
+            self.w2u_mode(),
         );
 
         if did_flush {
@@ -492,10 +494,11 @@ impl Daemon {
         let (new_output, _) = if self.event_store.is_empty() {
             (String::new(), false)
         } else {
-            Engine::replay_events(
+            Engine::replay_events_with_w2u(
                 method,
                 &self.config.macros,
                 &self.event_store,
+                self.w2u_mode(),
             )
         };
 
@@ -524,6 +527,11 @@ impl Daemon {
         commands
     }
 
+    /// The `w` → `ư` mode the engine is running with, resolved from config.
+    fn w2u_mode(&self) -> W2uMode {
+        W2uMode::from_name(&self.config.w2u)
+    }
+
     pub fn word_to_commit(&self) -> String {
         if self.event_store.is_empty() {
             return self.screen_output.clone();
@@ -532,11 +540,12 @@ impl Daemon {
             "vni" => InputMethod::Vni,
             _ => InputMethod::Telex,
         };
-        Engine::replay_word_to_commit(
+        Engine::replay_word_to_commit_with_w2u(
             method,
             &self.config.macros,
             &self.event_store,
             self.config.auto_restore.enabled,
+            self.w2u_mode(),
         )
     }
 
@@ -632,8 +641,13 @@ mod tests {
     }
 
     fn simulate_telex(seq: &str, keymap: bool) -> String {
+        simulate_telex_w2u(seq, keymap, "everywhere")
+    }
+
+    fn simulate_telex_w2u(seq: &str, keymap: bool, w2u: &str) -> String {
         let mut cfg = Config::default();
         cfg.input_method = "telex".into();
+        cfg.w2u = w2u.into();
         let mut d = Daemon::new(
             cfg,
             PathBuf::from("/tmp/vietc_test_config.toml"),
@@ -681,10 +695,17 @@ mod tests {
             );
             // Backspacing a composed mark drops the whole raw unit so the
             // deleted character cannot come back as "ă" from the leftover "a".
+            // With w2u off the plain `w` stays a letter; with w2u on it types
+            // `ư` — the replay path the X11 backend uses must honour the mode.
             assert_eq!(
-                simulate_telex(&format!("x aa{BS}w "), keymap),
+                simulate_telex_w2u(&format!("x aa{BS}w "), keymap, "disabled"),
                 "x w ",
-                "keymap={keymap}"
+                "keymap={keymap} w2u=disabled"
+            );
+            assert_eq!(
+                simulate_telex_w2u(&format!("x aa{BS}w "), keymap, "everywhere"),
+                "x ư ",
+                "keymap={keymap} w2u=everywhere"
             );
         }
     }

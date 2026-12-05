@@ -22,6 +22,7 @@ pub struct MarkRule {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)] // ConsumeTrigger stays for input methods that do consume it
 pub enum UndoBehavior {
     AppendTrigger,
     ConsumeTrigger,
@@ -57,7 +58,7 @@ pub fn get_rules(method: InputMethod) -> InputMethodRules {
                 mark_rule("oo", "ô", Some(UndoBehavior::AppendTrigger)),
                 mark_rule("ow", "ơ", Some(UndoBehavior::AppendTrigger)),
                 mark_rule("uw", "ư", Some(UndoBehavior::AppendTrigger)),
-                mark_rule("dd", "đ", Some(UndoBehavior::ConsumeTrigger)),
+                mark_rule("dd", "đ", Some(UndoBehavior::AppendTrigger)),
             ],
         },
         InputMethod::Vni => InputMethodRules {

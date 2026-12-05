@@ -25,6 +25,32 @@ pub enum TelexUndo {
     ConsumeTrigger,
 }
 
+/// When a typed `w` that marks no vowel turns into `ư`. Only a `w` the engine
+/// would otherwise insert as a plain letter is affected, so `uw` still gives
+/// `ư`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum W2uMode {
+    /// `w` stays `w` (`nhw` → `nhw`).
+    Disabled,
+    /// `w` becomes `ư` except at the start of a word, so English words that
+    /// start with `w` survive (`nhw` → `như`, `wow` → `wơ`).
+    #[default]
+    NonStart,
+    /// `w` always becomes `ư` (`w` → `ư`).
+    Everywhere,
+}
+
+impl W2uMode {
+    /// Parse the config value; unknown names fall back to `Disabled`.
+    pub fn from_name(name: &str) -> Self {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "non_start" | "nonstart" => W2uMode::NonStart,
+            "everywhere" | "always" | "on" | "true" => W2uMode::Everywhere,
+            _ => W2uMode::Disabled,
+        }
+    }
+}
+
 impl Mode {
     fn is_vn(self) -> bool { matches!(self, Mode::Vietnamese) }
 }
@@ -35,6 +61,7 @@ pub struct BambooEngine {
     mode: Mode,
     macros: HashMap<String, String>,
     macro_buf: String,
+    w2u: W2uMode,
     /// Once a Telex transform is cancelled by repeating its key, the rest of
     /// the word is typed literally until a separator, reset, or full delete.
     literal_mode: bool,
@@ -48,7 +75,25 @@ impl BambooEngine {
             mode: Mode::Vietnamese,
             macros: HashMap::new(),
             macro_buf: String::new(),
+            w2u: W2uMode::Disabled,
             literal_mode: false,
+        }
+    }
+
+    pub fn set_w2u_mode(&mut self, mode: W2uMode) {
+        self.w2u = mode;
+    }
+
+    pub fn w2u_mode(&self) -> W2uMode {
+        self.w2u
+    }
+
+    /// Whether a plain `w` types `ư` in the current word.
+    fn w2u_applies(&self) -> bool {
+        match self.w2u {
+            W2uMode::Disabled => false,
+            W2uMode::NonStart => !self.composition.is_empty(),
+            W2uMode::Everywhere => true,
         }
     }
 
@@ -116,11 +161,31 @@ impl BambooEngine {
             // Fall through: append as normal character
         }
 
-        // Smart "uo" → "ươ" shortcut with flexible backtrack":
-        // Scan backward through consonants to find the "uo" pair
-        if self.rules.method == InputMethod::Telex && lower == 'w'
-            || self.rules.method == InputMethod::Vni && lower == '7'
+        // A horned or circumflexed pair swaps back when the matching key
+        // follows: "ươ"/"uơ" + o → "uô" (ruowo → ruô) and "uô" + w/7 → "ươ"
+        // (muoonsw → mướn). Checked before the composition rules below so the
+        // swap wins over re-marking a single letter.
+        let horn_key = (self.rules.method == InputMethod::Telex && lower == 'w')
+            || (self.rules.method == InputMethod::Vni && lower == '7');
+        let circumflex_key = (self.rules.method == InputMethod::Telex && lower == 'o')
+            || (self.rules.method == InputMethod::Vni && lower == '6');
+        if horn_key && self.swap_pair(('u', 'ô'), ('ư', 'ơ')) {
+            self.retone_last_syllable(None);
+            return Some(self.flatten());
+        }
+        if circumflex_key
+            && (self.swap_pair(('ư', 'ơ'), ('u', 'ô'))
+                || self.swap_pair(('u', 'ơ'), ('u', 'ô'))
+                || self.swap_pair(('ư', 'o'), ('u', 'ô')))
         {
+            self.retone_last_syllable(None);
+            return Some(self.flatten());
+        }
+
+        // Smart "uo" → "ươ" shortcut with flexible backtrack":
+        // Scan backward for the nearest "o" that sits right after a "u", past
+        // any letters in between ("thuoi" + w → "thươi").
+        if horn_key {
             if self.composition.len() >= 2 {
                 for offset in 0..5usize.min(self.composition.len() - 1) {
                     let o_idx = self.composition.len() - 1 - offset;
@@ -128,8 +193,11 @@ impl BambooEngine {
                     if o_ch == 'o' && o_idx > 0 {
                         let u_ch = self.composition[o_idx - 1].base_char.to_ascii_lowercase();
                         if u_ch == 'u' {
-                            // Found "uo" pair, replace with "ươ"
+                            // Found the "uo" pair. The rime "uơ" only ends real
+                            // words after h/kh/qu/th (thuở, huơ, khuơ), so those
+                            // onsets get one horn; every other onset gets both.
                             let u_idx = o_idx - 1;
+                            let single_horn = self.onset_allows_single_horn(u_idx);
                             let old_tone = self.composition[u_idx]
                                 .tone_applied
                                 .or(self.composition[o_idx].tone_applied);
@@ -143,15 +211,21 @@ impl BambooEngine {
                             } else {
                                 (1, 1)
                             };
+                            if single_horn {
+                                self.composition[o_idx].base_char = 'ơ';
+                                self.composition[o_idx].mark_applied = Some('ơ');
+                                self.composition[o_idx].raw_len = o_raw;
+                                self.spread_horned_pair();
+                                self.retone_last_syllable(None);
+                                return Some(self.flatten());
+                            }
                             self.composition.drain(u_idx..=o_idx);
                             self.composition.insert(u_idx, Transformation { base_char: 'ư', mark_applied: Some('ư'), tone_applied: old_tone, is_upper: was_upper, raw_len: u_raw });
                             self.composition.insert(u_idx + 1, Transformation { base_char: 'ơ', mark_applied: Some('ơ'), tone_applied: None, is_upper: was_upper_o, raw_len: o_raw });
+                            self.spread_horned_pair();
                             self.retone_last_syllable(None);
                             return Some(self.flatten());
                         }
-                    }
-                    if o_ch == 'u' || is_vowel(o_ch) {
-                        break; // Stop at vowel boundary
                     }
                 }
             }
@@ -190,13 +264,36 @@ impl BambooEngine {
 
         if let Some((idx, pattern, result)) = mark_match {
             self.apply_mark_at(idx, &pattern, &result);
+            self.spread_horned_pair();
             self.retone_last_syllable(None);
+            return Some(self.flatten());
+        }
+
+        // A plain `w` that marked no vowel types `ư` when w2u is on. It is kept
+        // as a marked "u", so the undo path can find and cancel it.
+        if lower == 'w'
+            && self.rules.method == InputMethod::Telex
+            && self.w2u_applies()
+        {
+            self.composition.push(Transformation {
+                base_char: if ch.is_uppercase() { 'U' } else { 'u' },
+                mark_applied: Some(if ch.is_uppercase() { 'Ư' } else { 'ư' }),
+                tone_applied: None,
+                is_upper: ch.is_uppercase(),
+                raw_len: 1,
+            });
+            self.macro_buf.clear();
+            self.spread_horned_pair();
+            if self.composition.iter().any(|t| t.tone_applied.is_some()) {
+                self.retone_last_syllable(None);
+            }
             return Some(self.flatten());
         }
 
         // Normal character — append
         self.append_char(ch);
         self.macro_buf.clear();
+        self.spread_horned_pair();
         // A tone typed before the vowel cluster was complete follows the
         // cluster (e.g. "tos" + "a" → "toá").
         if self.composition.iter().any(|t| t.tone_applied.is_some()) {
@@ -215,17 +312,134 @@ impl BambooEngine {
         let mut nearest = None;
         for offset in 0..scan_limit {
             let idx = self.composition.len() - 1 - offset;
-            let ch = self.composition[idx].base_char.to_ascii_lowercase();
-            let seq = format!("{}{}", ch, lower);
-            if let Some(rule) = self.rules.mark_rules.iter().find(|rule| seq == rule.pattern) {
-                let candidate = (idx, rule.pattern.clone(), rule.result.clone());
-                if self.marked_syllable_is_valid(idx, &rule.result) {
-                    return Some(candidate);
+            for ch in self.mark_source_chars(idx) {
+                let seq = format!("{}{}", ch, lower);
+                if let Some(rule) = self.rules.mark_rules.iter().find(|rule| seq == rule.pattern) {
+                    // The vowels o and a only double the letter right before
+                    // them. Reaching back over another vowel turns an English
+                    // word into an invalid one ("ngoa" + o must stay "ngoao",
+                    // not become "ngôa"). Other doubled keys keep the flexible
+                    // reach they always had ("têl" from "tele").
+                    let doubled_vowel = matches!(lower, 'o' | 'a');
+                    // (only the same-letter pair is restricted, not a different
+                    // letter that also maps to this key)
+                    if doubled_vowel && ch == lower && offset > 0 {
+                        break;
+                    }
+                    let candidate = (idx, rule.pattern.clone(), rule.result.clone());
+                    if self.marked_syllable_is_valid(idx, &rule.result) {
+                        return Some(candidate);
+                    }
+                    nearest.get_or_insert(candidate);
+                    break;
                 }
-                nearest.get_or_insert(candidate);
             }
         }
         nearest
+    }
+
+    /// The letters a mark key may pair with at `idx`: the letter as it stands,
+    /// and the unmarked letter behind an applied mark, so a second mark key can
+    /// re-mark the same letter ("toowi" → "tơi", VNI "a68" → "ă").
+    fn mark_source_chars(&self, idx: usize) -> Vec<char> {
+        let transformation = &self.composition[idx];
+        let mut chars = vec![transformation.base_char.to_ascii_lowercase()];
+        if let Some(mark) = transformation.mark_applied {
+            let unmarked = strip_mark(mark);
+            if !chars.contains(&unmarked) {
+                chars.push(unmarked);
+            }
+        }
+        chars
+    }
+
+    /// Whether the key would pair with a letter as it stands, ignoring the
+    /// unmarked letter behind an applied mark. Mirrors `find_mark_backtrack`:
+    /// a reachable pair counts, an unspellable one only when it is adjacent.
+    fn would_compose_mark(&self, lower: char) -> bool {
+        let scan_limit = 5usize.min(self.composition.len());
+        (0..scan_limit).any(|offset| {
+            let idx = self.composition.len() - 1 - offset;
+            let ch = self.composition[idx].base_char.to_ascii_lowercase();
+            let seq = format!("{}{}", ch, lower);
+            self.rules.mark_rules.iter().any(|rule| seq == rule.pattern)
+        })
+    }
+
+    /// Replace the first adjacent vowel pair `from` with `to`, keeping case and
+    /// raw-key accounting. Returns whether a pair was rewritten.
+    fn swap_pair(&mut self, from: (char, char), to: (char, char)) -> bool {
+        for idx in 0..self.composition.len().saturating_sub(1) {
+            let first = self.composition[idx]
+                .mark_applied
+                .unwrap_or(self.composition[idx].base_char)
+                .to_ascii_lowercase();
+            let second = self.composition[idx + 1]
+                .mark_applied
+                .unwrap_or(self.composition[idx + 1].base_char)
+                .to_ascii_lowercase();
+            if (first, second) != from {
+                continue;
+            }
+            for (offset, ch) in [to.0, to.1].into_iter().enumerate() {
+                let transformation = &mut self.composition[idx + offset];
+                transformation.base_char = ch;
+                transformation.mark_applied = Some(ch);
+            }
+            return true;
+        }
+        false
+    }
+
+    /// The rime "uơ" only ends real words after the onsets h, kh, qu and th
+    /// (thuở, huơ, khuơ); every other onset needs both horns ("cươ", "dươ").
+    fn onset_allows_single_horn(&self, u_idx: usize) -> bool {
+        let mut onset = String::new();
+        for transformation in &self.composition[..u_idx] {
+            let ch = transformation
+                .mark_applied
+                .unwrap_or(transformation.base_char)
+                .to_ascii_lowercase();
+            if is_vowel(ch) {
+                onset.clear();
+                continue;
+            }
+            onset.push(ch);
+        }
+        if onset.ends_with('q') {
+            onset.push('u');
+        }
+        matches!(onset.as_str(), "h" | "kh" | "qu" | "th")
+    }
+
+    /// "uơ"/"ưo" resolve to "ươ" as soon as another letter follows
+    /// (thuowng → thương, dduwocj → được). A pair at the very end of the word
+    /// stays as typed.
+    fn spread_horned_pair(&mut self) -> bool {
+        // The pair must have at least one letter after it, so it can only start
+        // at index len - 3 or earlier.
+        let mut idx = self.composition.len().saturating_sub(2);
+        while idx > 0 {
+            idx -= 1;
+            let first = self.composition[idx]
+                .mark_applied
+                .unwrap_or(self.composition[idx].base_char)
+                .to_ascii_lowercase();
+            let second = self.composition[idx + 1]
+                .mark_applied
+                .unwrap_or(self.composition[idx + 1].base_char)
+                .to_ascii_lowercase();
+            if (first, second) != ('u', 'ơ') && (first, second) != ('ư', 'o') {
+                continue;
+            }
+            for (offset, ch) in ['ư', 'ơ'].into_iter().enumerate() {
+                let transformation = &mut self.composition[idx + offset];
+                transformation.base_char = ch;
+                transformation.mark_applied = Some(ch);
+            }
+            return true;
+        }
+        false
     }
 
     /// The word as it would read with `result` applied at `idx`, tones aside.
@@ -287,19 +501,30 @@ impl BambooEngine {
     }
 
     pub fn undo_telex_transform(&mut self, trigger: char, raw: &str) -> Option<TelexUndo> {
-        if self.rules.method != InputMethod::Telex {
-            return None;
-        }
-
         let trigger = trigger.to_ascii_lowercase();
         let raw_lower = raw.to_ascii_lowercase();
         let repeated = raw_lower.chars().last() == Some(trigger);
 
-        // Repeating the same tone key removes the tone it applied. This must
-        // be decided before the "would this key compose a new mark?" check
-        // below: a repeated trigger cancels the mark it already applied even
-        // when an earlier syllable also has a matching pair ("abdo|w" then w
-        // must undo ơ, not compose ă onto the first a).
+        // Repeating the same tone key removes the tone it applied, in VNI as
+        // well as Telex ("o55" → "o5"). This must be decided before the "would
+        // this key compose a new mark?" check below: a repeated trigger cancels
+        // the mark it already applied even when an earlier syllable also has a
+        // matching pair ("abdo|w" then w must undo ơ, not compose ă onto the
+        // first a).
+        if repeated {
+            for transformation in self.composition.iter_mut().rev() {
+                if transformation.tone_applied == Some(trigger) {
+                    transformation.tone_applied = None;
+                    self.literal_mode = true;
+                    return Some(TelexUndo::AppendTrigger);
+                }
+            }
+        }
+
+        if self.rules.method != InputMethod::Telex {
+            return None;
+        }
+
         if repeated {
             for transformation in self.composition.iter_mut().rev() {
                 if transformation.tone_applied == Some(trigger) {
@@ -347,8 +572,11 @@ impl BambooEngine {
         }
 
         // If this key would apply a new mark (e.g. the "w" of "uo" → "ươ"),
-        // it is composing, not cancelling an earlier mark.
-        if self.find_mark_backtrack(trigger).is_some() {
+        // it is composing, not cancelling an earlier mark. Only a mark on the
+        // letter as it stands counts here: re-marking through an applied mark
+        // ("toowi" → "tơi") must not block the cancel that follows consonants
+        // ("têl" + e → "tele").
+        if self.would_compose_mark(trigger) {
             return None;
         }
 
@@ -510,15 +738,26 @@ impl BambooEngine {
         // uô: muốn, buồn
         // ươ: tướng, đường
         // The marked forms count too: oă (hoặc, ngoằng) and uă (huằng) keep
-        // the tone on the second vowel just like oa and ua do.
+        // the tone on the second vowel just like oa and ua do. `io` is not a
+        // tone-on-second pair: "kimso" keeps the tone on the i ("kímo"), and
+        // "giò" only looks like `io` because `gi` is an onset.
         let tone_on_second = matches!((cv1, cv2),
             ('o', 'a') | ('o', 'ă') | ('o', 'e') | ('u', 'y') |
             ('i', 'ê') | ('y', 'ê') | ('u', 'ô') | ('ư', 'ơ') |
-            ('i', 'o') | ('u', 'â') | ('u', 'ê') | ('u', 'ơ') | ('u', 'ă')
+            ('u', 'â') | ('u', 'ê') | ('u', 'ơ') | ('u', 'ă')
         );
+
+        let has_coda = syllable_has_coda(&self.composition, *vowels.last().unwrap_or(&start));
 
         if tone_on_second {
             return vowels[vowels.len()-1];
+        }
+
+        // With a closed syllable the tone lands on the second vowel of a pair
+        // ("xuans" → "xuán", not "xúan"); open syllables keep it on the first
+        // ("hòa", "túy").
+        if vowels.len() == 2 && has_coda {
+            return vowels[1];
         }
 
         // Three+ vowels: tone on the middle one
@@ -559,6 +798,27 @@ fn is_vowel(ch: char) -> bool {
         'a' | 'e' | 'i' | 'o' | 'u' | 'y' |
         'ă' | 'â' | 'ê' | 'ô' | 'ơ' | 'ư'
     )
+}
+
+/// Whether any letter follows the last vowel of a syllable, i.e. the syllable
+/// has a coda.
+fn syllable_has_coda(composition: &[Transformation], last_vowel: usize) -> bool {
+    composition
+        .iter()
+        .skip(last_vowel + 1)
+        .any(|t| !t.mark_applied.unwrap_or(t.base_char).is_whitespace())
+}
+
+/// The plain letter a mark was applied to ("ô" came from "o").
+fn strip_mark(ch: char) -> char {
+    match ch.to_ascii_lowercase() {
+        'ă' | 'â' => 'a',
+        'ê' => 'e',
+        'ô' | 'ơ' => 'o',
+        'ư' => 'u',
+        'đ' => 'd',
+        other => other,
+    }
 }
 
 fn apply_tone_to_char(ch: char, tone: char) -> char {

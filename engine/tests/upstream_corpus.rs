@@ -11,7 +11,7 @@
 //! the row is typed with a trailing space and the expected word gets one too.
 
 use std::collections::HashMap;
-use vietc_engine::{Engine, EngineEvent, InputMethod};
+use vietc_engine::{Engine, EngineEvent, InputMethod, W2uMode};
 
 fn data(file: &str) -> String {
     let path = format!("{}/tests/testdata/bamboo/{file}", env!("CARGO_MANIFEST_DIR"));
@@ -47,10 +47,11 @@ fn is_flush_char(ch: char) -> bool {
 
 /// Drive the per-keystroke API against a simulated screen, applying Replace
 /// events and forwarding each flush separator exactly once like the daemon.
-fn typed(method: InputMethod, keys: &str, auto_restore: bool) -> String {
+fn typed(method: InputMethod, keys: &str, auto_restore: bool, w2u: W2uMode) -> String {
     let mut engine = Engine::new(method);
     engine.set_enabled(true);
     engine.set_auto_restore(auto_restore);
+    engine.set_w2u_mode(w2u);
     let mut screen = String::new();
     for ch in keys.chars() {
         let event = engine.process_key(ch);
@@ -81,10 +82,10 @@ fn typed(method: InputMethod, keys: &str, auto_restore: bool) -> String {
 
 /// What vietc puts on screen for a corpus row, and whether the row was typed
 /// with a trailing space to exercise the commit-time auto-restore decision.
-fn row_output(m: &str, keys: &str, auto_restore: bool) -> (String, bool) {
+fn row_output(m: &str, keys: &str, auto_restore: bool, w2u: W2uMode) -> (String, bool) {
     let commit = auto_restore && !keys.chars().last().map(is_flush_char).unwrap_or(false);
     let typed_keys = if commit { format!("{keys} ") } else { keys.to_string() };
-    (typed(method(m), &typed_keys, auto_restore), commit)
+    (typed(method(m), &typed_keys, auto_restore, w2u), commit)
 }
 
 fn with_space(text: &str, space: bool) -> String {
@@ -95,24 +96,24 @@ fn with_space(text: &str, space: bool) -> String {
     }
 }
 
-/// (method, keys) -> (upstream, vietc, reason)
-fn deviations() -> HashMap<(String, String), (String, String, String)> {
+/// (method, keys, w2u) -> (upstream, vietc, reason)
+fn deviations() -> HashMap<(String, String, String), (String, String, String)> {
     rows("deviations.tsv")
         .into_iter()
         .map(|r| {
             (
-                (r[0].clone(), r[1].clone()),
-                (r[2].clone(), r[3].clone(), r[4].clone()),
+                (r[0].clone(), r[1].clone(), r[2].clone()),
+                (r[3].clone(), r[4].clone(), r[5].clone()),
             )
         })
         .collect()
 }
 
-/// (method, keys) -> auto_restore flag of the corpus row
-fn case_flags() -> HashMap<(String, String), bool> {
+/// (method, keys, w2u) -> auto_restore flag of the corpus row
+fn case_flags() -> HashMap<(String, String, String), bool> {
     rows("cases.tsv")
         .into_iter()
-        .map(|r| ((r[0].clone(), r[1].clone()), r[3] == "true"))
+        .map(|r| ((r[0].clone(), r[1].clone(), r[4].clone()), r[3] == "true"))
         .collect()
 }
 
@@ -122,10 +123,11 @@ fn upstream_cases_match_or_are_recorded_deviations() {
     let all = rows("cases.tsv");
     let mut fails = Vec::new();
     for row in &all {
-        let (m, keys, expected, auto_restore, source) = (&row[0], &row[1], &row[2], &row[3], &row[4]);
-        let (got, space) = row_output(m, keys, auto_restore == "true");
+        let (m, keys, expected, auto_restore, w2u, source) =
+            (&row[0], &row[1], &row[2], &row[3], &row[4], &row[5]);
+        let (got, space) = row_output(m, keys, auto_restore == "true", W2uMode::from_name(w2u));
         let want = deviations
-            .get(&(m.clone(), keys.clone()))
+            .get(&(m.clone(), keys.clone(), w2u.clone()))
             .map(|d| d.1.clone())
             .unwrap_or_else(|| expected.clone());
         let want = with_space(&want, space);
@@ -149,9 +151,12 @@ fn recorded_deviations_still_hold() {
     let flags = case_flags();
     let mut fails = Vec::new();
     for row in rows("deviations.tsv") {
-        let (m, keys, upstream, vietc, reason) = (&row[0], &row[1], &row[2], &row[3], &row[4]);
-        let auto_restore = *flags.get(&(m.clone(), keys.clone())).unwrap_or(&false);
-        let (got, space) = row_output(m, keys, auto_restore);
+        let (m, keys, w2u, upstream, vietc, reason) =
+            (&row[0], &row[1], &row[2], &row[3], &row[4], &row[5]);
+        let auto_restore = *flags
+            .get(&(m.clone(), keys.clone(), w2u.clone()))
+            .unwrap_or(&false);
+        let (got, space) = row_output(m, keys, auto_restore, W2uMode::from_name(w2u));
         let (upstream, vietc) = (with_space(upstream, space), with_space(vietc, space));
         if got == upstream {
             fails.push(format!(
@@ -200,12 +205,16 @@ fn upstream_keystroke_steps_match() {
 #[test]
 fn every_case_names_its_upstream_source() {
     for row in rows("cases.tsv") {
-        assert_eq!(row.len(), 5, "malformed row {row:?}");
-        assert!(!row[4].is_empty(), "row without source: {row:?}");
+        assert_eq!(row.len(), 6, "malformed row {row:?}");
+        assert!(!row[5].is_empty(), "row without source: {row:?}");
     }
     for row in rows("excluded.tsv") {
         assert_eq!(row.len(), 5, "malformed row {row:?}");
         assert!(!row[4].is_empty(), "excluded row without reason: {row:?}");
+    }
+    for row in rows("deviations.tsv") {
+        assert_eq!(row.len(), 6, "malformed row {row:?}");
+        assert!(!row[5].is_empty(), "deviation row without reason: {row:?}");
     }
 }
 
@@ -216,9 +225,9 @@ fn every_deviation_belongs_to_a_case() {
     let flags = case_flags();
     let mut orphan = Vec::new();
     for row in rows("deviations.tsv") {
-        assert_eq!(row.len(), 5, "malformed deviation row {row:?}");
-        if !flags.contains_key(&(row[0].clone(), row[1].clone())) {
-            orphan.push(format!("{} {}", row[0], row[1]));
+        assert_eq!(row.len(), 6, "malformed deviation row {row:?}");
+        if !flags.contains_key(&(row[0].clone(), row[1].clone(), row[2].clone())) {
+            orphan.push(format!("{} {} {}", row[0], row[1], row[2]));
         }
     }
     assert!(orphan.is_empty(), "deviations without a case row: {orphan:?}");

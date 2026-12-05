@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use crate::bamboo::{BambooEngine, TelexUndo};
+use crate::bamboo::{BambooEngine, TelexUndo, W2uMode};
 use crate::english::EnglishDict;
 use crate::event::{Command, EventStore};
 use crate::input_method::InputMethod;
@@ -56,6 +56,16 @@ impl Engine {
             return false;
         }
 
+        // A word the user crossed with an adjacent "dd" is intentional: English
+        // never contains đ, so reverting it to the raw keys only loses the
+        // stroke. A "dd" that reached back over other letters ("depend") is not
+        // this case and still restores.
+        if composed.chars().any(|c| matches!(c, 'đ' | 'Đ'))
+            && raw.to_lowercase().contains("dd")
+        {
+            return false;
+        }
+
         let dict = english_dict();
         let raw_lower = raw.to_lowercase();
         let composed_lower = composed.to_lowercase();
@@ -80,6 +90,14 @@ impl Engine {
 
     pub fn is_enabled(&self) -> bool {
         self.bamboo.is_enabled()
+    }
+
+    pub fn set_w2u_mode(&mut self, mode: W2uMode) {
+        self.bamboo.set_w2u_mode(mode);
+    }
+
+    pub fn w2u_mode(&self) -> W2uMode {
+        self.bamboo.w2u_mode()
     }
 
     pub fn set_method(&mut self, method: InputMethod) {
@@ -107,7 +125,19 @@ impl Engine {
         macros: &HashMap<String, String>,
         keystrokes: &[char],
     ) -> (String, bool) {
+        Self::replay_keystrokes_with_w2u(method, macros, keystrokes, W2uMode::Disabled)
+    }
+
+    /// `replay_keystrokes` with an explicit `w` → `ư` mode, so the replay path
+    /// matches the live engine.
+    pub fn replay_keystrokes_with_w2u(
+        method: InputMethod,
+        macros: &HashMap<String, String>,
+        keystrokes: &[char],
+        w2u: W2uMode,
+    ) -> (String, bool) {
         let mut engine = Engine::new(method);
+        engine.set_w2u_mode(w2u);
         for (shortcut, expansion) in macros {
             engine.add_macro(shortcut.clone(), expansion.clone());
         }
@@ -147,12 +177,23 @@ impl Engine {
     }
 
     /// Replay events through a fresh engine.
+    #[allow(dead_code)]
     fn replay_into(
         method: InputMethod,
         macros: &HashMap<String, String>,
         events: &EventStore,
     ) -> Engine {
+        Self::replay_into_with_w2u(method, macros, events, W2uMode::Disabled)
+    }
+
+    fn replay_into_with_w2u(
+        method: InputMethod,
+        macros: &HashMap<String, String>,
+        events: &EventStore,
+        w2u: W2uMode,
+    ) -> Engine {
         let mut engine = Engine::new(method);
+        engine.set_w2u_mode(w2u);
         for (shortcut, expansion) in macros {
             engine.add_macro(shortcut.clone(), expansion.clone());
         }
@@ -187,7 +228,17 @@ impl Engine {
         macros: &HashMap<String, String>,
         events: &EventStore,
     ) -> (String, bool) {
-        let engine = Self::replay_into(method, macros, events);
+        Self::replay_events_with_w2u(method, macros, events, W2uMode::Disabled)
+    }
+
+    /// `replay_events` with an explicit `w` → `ư` mode.
+    pub fn replay_events_with_w2u(
+        method: InputMethod,
+        macros: &HashMap<String, String>,
+        events: &EventStore,
+        w2u: W2uMode,
+    ) -> (String, bool) {
+        let engine = Self::replay_into_with_w2u(method, macros, events, w2u);
         let output = engine.bamboo.get_output();
         if output.is_empty() {
             (String::new(), true)
@@ -203,7 +254,24 @@ impl Engine {
         events: &EventStore,
         auto_restore: bool,
     ) -> String {
-        let mut engine = Self::replay_into(method, macros, events);
+        Self::replay_word_to_commit_with_w2u(
+            method,
+            macros,
+            events,
+            auto_restore,
+            W2uMode::Disabled,
+        )
+    }
+
+    /// `replay_word_to_commit` with an explicit `w` → `ư` mode.
+    pub fn replay_word_to_commit_with_w2u(
+        method: InputMethod,
+        macros: &HashMap<String, String>,
+        events: &EventStore,
+        auto_restore: bool,
+        w2u: W2uMode,
+    ) -> String {
+        let mut engine = Self::replay_into_with_w2u(method, macros, events, w2u);
         engine.set_auto_restore(auto_restore);
         engine.word_to_commit()
     }

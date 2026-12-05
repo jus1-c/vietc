@@ -165,7 +165,7 @@ fn telex_cancel_is_literal_until_separator() {
         assert_eq!(typed("teele.", auto_restore), "tele.", "auto-restore {label}");
         assert_eq!(typed("fixx ", auto_restore), "fix ", "auto-restore {label}");
         assert_eq!(typed("aww ", auto_restore), "aw ", "auto-restore {label}");
-        assert_eq!(typed("addd ", auto_restore), "ad ", "auto-restore {label}");
+        assert_eq!(typed("addd ", auto_restore), "add ", "auto-restore {label}");
     }
     // A word that was not cancelled manually still auto-restores.
     assert_eq!(typed("cargo ", true), "cargo ");

@@ -92,8 +92,10 @@ mod tests {
 
     #[test]
     fn telex_reverts_double_d_for_english_continuation() {
+        // "dd" → đ is undone by the third d, and the key stays typed, so an
+        // English word keeps its letter (upstream bamboo-core: "ddd" → "dd").
         let mut e = Engine::new(InputMethod::Telex);
-        assert_eq!(get_display(&process_input(&mut e, "addd")), "ad");
+        assert_eq!(get_display(&process_input(&mut e, "addd")), "add");
     }
 
     #[test]

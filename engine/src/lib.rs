@@ -9,6 +9,7 @@ pub mod spelling;
 #[cfg(test)]
 mod tests;
 
+pub use bamboo::W2uMode;
 pub use engine::Engine;
 pub use engine::EngineEvent;
 pub use event::{Command, EventStore, InputEvent};

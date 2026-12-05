@@ -1,4 +1,11 @@
 input_method = "telex"
+# When a plain `w` that marks no vowel types `ư` instead (Telex only).
+#   "everywhere" -> `w` always becomes `ư` (default, upstream "Telex W").
+#   "non_start"  -> `w` becomes `ư` except at the start of a word, so English
+#                   words that begin with `w` survive (`nhw` -> `như`).
+#   "disabled"   -> `w` stays `w`.
+# A `w` that marks a vowel is unaffected: `uw` -> `ư`, `ow` -> `ơ`, `aw` -> `ă`.
+# w2u = "everywhere"
 # Cycle walked by the native toggle/hotkey. Lowercase en/vni/telex.
 # Omit to keep the legacy order: EN → VNI → Telex.
 # mode_cycle = ["en", "telex"]

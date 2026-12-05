@@ -122,6 +122,12 @@ Configuration file location: `~/.config/vietc/config.toml`
 
 ```toml
 input_method = "telex"          # "telex" or "vni"
+# A plain `w` that marks no vowel types `ư` (Telex only):
+#   "everywhere" -> always `ư` (default, upstream "Telex W").
+#   "non_start"  -> except at the start of a word, so English `w` words survive.
+#   "disabled"   -> `w` stays `w`.
+# A `w` that marks a vowel is unaffected: `uw` -> `ư`, `ow` -> `ơ`, `aw` -> `ă`.
+# w2u = "everywhere"
 # mode_cycle = ["en", "telex"]  # Cycle order; omit for EN → VNI → Telex
 toggle_key = "space"            # Ctrl+Space for VN/EN toggle (on Space press)
                                 # "shift": Ctrl+Shift toggles on first release; both

@@ -129,6 +129,12 @@ pub struct Config {
     #[serde(default = "default_input_method")]
     pub input_method: String,
 
+    /// When a plain `w` that marks no vowel types `ư` instead (Telex only):
+    /// `non_start` (default: keep a `w` that starts a word, so English words
+    /// survive), `everywhere` (upstream "Telex W") or `disabled`.
+    #[serde(default = "default_w2u")]
+    pub w2u: String,
+
     /// Order the native toggle walks through. Names are lowercase: `en`,
     /// `vni`, `telex`. Omitted keeps `["en", "vni", "telex"]`.
     #[serde(
@@ -307,6 +313,9 @@ impl Default for AppStateConfig {
 fn default_input_method() -> String {
     "vni".into()
 }
+fn default_w2u() -> String {
+    "non_start".into()
+}
 fn default_toggle_key() -> String {
     "space".into()
 }
@@ -484,6 +493,7 @@ impl Default for Config {
 
         Self {
             input_method: default_input_method(),
+            w2u: default_w2u(),
             mode_cycle: default_mode_cycle(),
             toggle_key: default_toggle_key(),
             toggle_method_key: default_toggle_method_key(),
@@ -613,6 +623,20 @@ fn is_ubuntu_wayland_session() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn w2u_defaults_to_everywhere_and_parses_the_other_modes() {
+        let default: Config = toml::from_str("").expect("empty config");
+        // Word-initial `w` must survive by default, or common English words
+        // break: `was` → `ứa`, `own` → `ơn`, `cow` → `cơ`.
+        assert_eq!(default.w2u, "non_start");
+
+        let disabled: Config = toml::from_str("w2u = \"disabled\"").expect("disabled");
+        assert_eq!(disabled.w2u, "disabled");
+
+        let non_start: Config = toml::from_str("w2u = \"non_start\"").expect("non_start");
+        assert_eq!(non_start.w2u, "non_start");
+    }
 
     #[test]
     fn parse_full_config() {
