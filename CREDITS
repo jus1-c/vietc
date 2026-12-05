@@ -1,0 +1,19 @@
+# Credits
+
+Viet+ (VietC) is released under the MIT licence (see [`LICENSE`](LICENSE)). It
+builds on the following third-party work.
+
+## bamboo-core
+
+The Vietnamese composition core in `engine/src/bamboo.rs` is derived from
+**bamboo-core** by Luong Thanh Lam, and the composition test corpus in
+`engine/tests/testdata/bamboo/` is copied from its upstream test suites.
+
+- [BambooEngine/bamboo-core](https://github.com/BambooEngine/bamboo-core) — MIT,
+  © 2018 Luong Thanh Lam <ltlam93@gmail.com>
+- [bamboo-vi/bamboo-core](https://github.com/bamboo-vi/bamboo-core) — MIT,
+  © 2018 Luong Thanh Lam <ltlam93@gmail.com>
+
+The licence text that MIT requires for copies is kept next to the vendored data
+in `engine/tests/testdata/bamboo/LICENSE`; the exact upstream commits and the
+list of imported files are in `engine/tests/testdata/bamboo/SOURCES.md`.

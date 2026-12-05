@@ -252,6 +252,11 @@ Contributions are welcome!
 
 Distributed under the **MIT License**. See [LICENSE](LICENSE) for details.
 
+The Vietnamese composition core is derived from **bamboo-core** (MIT,
+© 2018 Luong Thanh Lam), and the spelling test corpus in
+`engine/tests/testdata/bamboo/` is copied from its upstream test suites. See
+[CREDITS](CREDITS) for details.
+
 If you find this project useful, please [⭐ star it on GitHub](https://github.com/vndangkhoa/vietc).  
 Built with ❤️ for the Vietnamese Linux community.
 

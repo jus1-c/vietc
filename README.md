@@ -206,4 +206,8 @@ Nếu bạn yêu thích sự mượt mà và tốc độ của Viet+:
 
 Phát hành dưới **Giấy phép MIT**. Xem chi tiết tại [`LICENSE`](LICENSE).
 
+Lõi biến đổi tiếng Việt dựa trên **bamboo-core** (MIT, © 2018 Luong Thanh Lam);
+bộ test chính tả trong `engine/tests/testdata/bamboo/` lấy từ repo upstream của
+nó. Chi tiết tại [`CREDITS`](CREDITS).
+
 Được phát triển với ❤️ bởi **Khoa Vo ([@vndangkhoa](https://github.com/vndangkhoa))**.

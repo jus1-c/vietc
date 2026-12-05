@@ -207,15 +207,38 @@ impl BambooEngine {
 
     fn find_mark_backtrack(&self, lower: char) -> Option<(usize, String, String)> {
         let scan_limit = 5usize.min(self.composition.len());
+        // Several letters can pair with the key ("w" → ă/ơ/ư). Prefer the
+        // target that keeps the syllable spellable: "luu" + w must horn the
+        // first u ("lưu"), not the last one ("luư"). When no target yields a
+        // valid syllable, keep the nearest one so unfinished words still
+        // compose ("abdo" + w → "abdơ").
+        let mut nearest = None;
         for offset in 0..scan_limit {
             let idx = self.composition.len() - 1 - offset;
             let ch = self.composition[idx].base_char.to_ascii_lowercase();
             let seq = format!("{}{}", ch, lower);
             if let Some(rule) = self.rules.mark_rules.iter().find(|rule| seq == rule.pattern) {
-                return Some((idx, rule.pattern.clone(), rule.result.clone()));
+                let candidate = (idx, rule.pattern.clone(), rule.result.clone());
+                if self.marked_syllable_is_valid(idx, &rule.result) {
+                    return Some(candidate);
+                }
+                nearest.get_or_insert(candidate);
             }
         }
-        None
+        nearest
+    }
+
+    /// The word as it would read with `result` applied at `idx`, tones aside.
+    fn marked_syllable_is_valid(&self, idx: usize, result: &str) -> bool {
+        let mut word = String::new();
+        for (i, t) in self.composition.iter().enumerate() {
+            if i == idx {
+                word.extend(result.chars());
+            } else {
+                word.push(t.mark_applied.unwrap_or(t.base_char));
+            }
+        }
+        crate::spelling::is_valid_vietnamese_syllable(&word)
     }
 
     fn apply_mark_at(&mut self, idx: usize, _pattern: &str, result: &str) {
@@ -486,10 +509,12 @@ impl BambooEngine {
         // iê/yê: tiếng, biết, nguyễn
         // uô: muốn, buồn
         // ươ: tướng, đường
+        // The marked forms count too: oă (hoặc, ngoằng) and uă (huằng) keep
+        // the tone on the second vowel just like oa and ua do.
         let tone_on_second = matches!((cv1, cv2),
-            ('o', 'a') | ('o', 'e') | ('u', 'y') |
+            ('o', 'a') | ('o', 'ă') | ('o', 'e') | ('u', 'y') |
             ('i', 'ê') | ('y', 'ê') | ('u', 'ô') | ('ư', 'ơ') |
-            ('i', 'o') | ('u', 'â') | ('u', 'ê') | ('u', 'ơ')
+            ('i', 'o') | ('u', 'â') | ('u', 'ê') | ('u', 'ơ') | ('u', 'ă')
         );
 
         if tone_on_second {

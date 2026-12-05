@@ -1,0 +1,11 @@
+method	keys	expected_steps	source
+telex	muoons	m|mu|muo|muô|muôn|muốn	bamboo-vi/bamboo-core tests/keystroke_verification.rs
+telex	thuyeets	t|th|thu|thuy|thuye|thuyê|thuyêt|thuyết	bamboo-vi/bamboo-core tests/keystroke_verification.rs
+vni	tru7o7ng2	t|tr|tru|trư|trưo|trươ|trươn|trương|trường	bamboo-vi/bamboo-core tests/keystroke_verification.rs
+telex	looixfsx	l|lo|lô|lôi|lỗi|lồi|lối|lỗi	bamboo-vi/bamboo-core tests/keystroke_verification.rs
+telex	loixfx	l|lo|loi|lõi|lòi|lõi	bamboo-vi/bamboo-core tests/keystroke_verification.rs
+telex	asfsx	a|á|à|á|ã	bamboo-vi/bamboo-core tests/keystroke_verification.rs
+telex	ass	a|á|as	bamboo-vi/bamboo-core tests/keystroke_verification.rs
+telex	loiss	l|lo|loi|lói|lois	bamboo-vi/bamboo-core tests/keystroke_verification.rs
+telex	loiff	l|lo|loi|lòi|loif	bamboo-vi/bamboo-core tests/keystroke_verification.rs
+telex	loixx	l|lo|loi|lõi|loix	bamboo-vi/bamboo-core tests/keystroke_verification.rs

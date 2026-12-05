@@ -1,0 +1,81 @@
+method	keys	upstream	vietc	reason
+telex	khuow	khuơ	khươ	upstream keeps the single-horn uơ after h/kh/qu/th; vietc always spreads both horns
+telex	thuow	thuơ	thươ	upstream keeps the single-horn uơ after h/kh/qu/th; vietc always spreads both horns
+telex	huow	huơ	hươ	upstream keeps the single-horn uơ after h/kh/qu/th; vietc always spreads both horns
+telex	huouw	hươu	huoư	upstream spreads the horn across the vowel pair (uơ/ưo → ươ) once another letter follows; vietc horns one letter only
+telex	thuoiwx	thưỡi	thuỡi	upstream spreads the horn across the vowel pair (uơ/ưo → ươ) once another letter follows; vietc horns one letter only
+vni	khuo7	khuơ	khươ	upstream keeps the single-horn uơ after h/kh/qu/th; vietc always spreads both horns
+vni	huou7	hươu	huoư	upstream spreads the horn across the vowel pair (uơ/ưo → ươ) once another letter follows; vietc horns one letter only
+telex	ruowo	ruô	rươo	upstream turns a horned pair back into uô when o follows; vietc keeps the horn
+telex	ruowifo	ruồi	rươiò	upstream turns a horned pair back into uô when o follows; vietc keeps the horn
+telex	ruowfio	ruồi	rươiò	upstream turns a horned pair back into uô when o follows; vietc keeps the horn
+telex	muownso	muốn	mướno	upstream turns a horned pair back into uô when o follows; vietc keeps the horn
+telex	chuowngo	chuông	chươngo	upstream turns a horned pair back into uô when o follows; vietc keeps the horn
+telex	tuowngo	tuông	tươngo	upstream turns a horned pair back into uô when o follows; vietc keeps the horn
+telex	ruooixw	rưỡi	rưỗi	upstream turns uô into ươ when w follows; vietc has no such swap
+telex	tuoongw	tương	tưông	upstream turns uô into ươ when w follows; vietc has no such swap
+telex	muoonsw	mướn	mứôn	upstream turns uô into ươ when w follows; vietc has no such swap
+telex	huowo	huô	hươo	upstream turns a horned pair back into uô when o follows; vietc keeps the horn
+vni	ruo76	ruô	rươ6	upstream turns a horned pair back into uô when o follows; vietc keeps the horn
+vni	ruo7i26	ruồi	rười6	upstream turns a horned pair back into uô when o follows; vietc keeps the horn
+vni	ruo72i6	ruồi	rười6	upstream turns a horned pair back into uô when o follows; vietc keeps the horn
+vni	muo7n16	muốn	mướn6	upstream turns a horned pair back into uô when o follows; vietc keeps the horn
+vni	chuo7ng6	chuông	chương6	upstream turns a horned pair back into uô when o follows; vietc keeps the horn
+vni	tuo7ng6	tuông	tương6	upstream turns a horned pair back into uô when o follows; vietc keeps the horn
+vni	ruo6i47	rưỡi	rưỗi	upstream turns uô into ươ when w follows; vietc has no such swap
+vni	tuo6ng7	tương	tưông	upstream turns uô into ươ when w follows; vietc has no such swap
+vni	muo6n17	mướn	mứôn	upstream turns uô into ươ when w follows; vietc has no such swap
+vni	huo76	huô	hươ6	upstream turns a horned pair back into uô when o follows; vietc keeps the horn
+telex	dwowis	dưới	dwới	upstream row uses the telex_w variant (w → ư); vietc has no w2u
+telex	uwon	ươn	ưon	upstream spreads the horn across the vowel pair (uơ/ưo → ươ) once another letter follows; vietc horns one letter only
+telex	thuowr	thuở	thưở	upstream keeps the single-horn uơ after h/kh/qu/th; vietc always spreads both horns
+telex	dduwocj	được	đựoc	upstream spreads the horn across the vowel pair (uơ/ưo → ươ) once another letter follows; vietc horns one letter only
+telex	ngoao	ngoao	ngôa	upstream refuses a mark or tone that would make the syllable invalid; vietc applies it so unfinished words still compose (abdo + w → abdơ)
+telex	ngoeo	ngoeo	ngôe	upstream refuses a mark or tone that would make the syllable invalid; vietc applies it so unfinished words still compose (abdo + w → abdơ)
+telex	ngoaos	ngoáo	ngốa	upstream refuses a mark or tone that would make the syllable invalid; vietc applies it so unfinished words still compose (abdo + w → abdơ)
+telex	ngoseo	ngoéo	ngốe	upstream refuses a mark or tone that would make the syllable invalid; vietc applies it so unfinished words still compose (abdo + w → abdơ)
+telex	giwax	giữa	giwã	upstream row uses the telex_w variant (w → ư); vietc has no w2u
+telex	trwo	trưo	trwo	upstream row uses the telex_w variant (w → ư); vietc has no w2u
+telex	trwongf	trường	trwòng	upstream row uses the telex_w variant (w → ư); vietc has no w2u
+telex	woi	ươi	woi	upstream row uses the telex_w variant (w → ư); vietc has no w2u
+telex	cwoif	cười	cwòi	upstream row uses the telex_w variant (w → ư); vietc has no w2u
+telex	hufwong	hường	hừong	upstream row uses the telex_w variant (w → ư); vietc has no w2u
+telex	waf	ừa	wà	upstream row uses the telex_w variant (w → ư); vietc has no w2u
+telex	ww	w	ww	upstream collapses a doubled w; vietc keeps both letters
+telex	w	ư	w	upstream row uses the telex_w variant (w → ư); vietc has no w2u
+telex	W	Ư	W	upstream row uses the telex_w variant (w → ư); vietc has no w2u
+vni	a68	ă	â8	upstream lets a later mark key replace an earlier one; vietc keeps the first mark
+telex	stress	stress	stres	a manually cancelled Telex word stays literal in vietc, so auto-restore never applies; upstream restores it
+telex	banana	banana	banna	vietc pairs letters up to 5 apart for a mark, so "banana" is rewritten (bân → banna); upstream leaves the word untouched
+telex	wwork	work	wwork	upstream row uses the telex_w variant (w → ư); vietc has no w2u
+telex	hoaf	hòa	hoà	vietc uses the traditional tone style (hoà); this upstream row expects the modern style (hòa)
+telex	xuans	xuán	xúan	upstream puts the tone on the second vowel whenever a coda follows; vietc uses a cluster table
+telex	ddd	dd	d	vietc consumes the trigger key when undoing dd; upstream appends it
+telex	ddc	đc	ddc	vietc's spelling table rejects these syllables, so auto-restore reverts them; upstream keeps them
+telex	vcdd	vcđ	vcdd	vietc's spelling table rejects these syllables, so auto-restore reverts them; upstream keeps them
+telex	cdd	cđ	cdd	vietc's spelling table rejects these syllables, so auto-restore reverts them; upstream keeps them
+telex	bcdd	bcđ	bcdd	vietc's spelling table rejects these syllables, so auto-restore reverts them; upstream keeps them
+telex	avcdd	avcđ	avcdd	vietc's spelling table rejects these syllables, so auto-restore reverts them; upstream keeps them
+telex	add	ađ	add	vietc's spelling table rejects these syllables, so auto-restore reverts them; upstream keeps them
+telex	addr	ảđ	addr	vietc's spelling table rejects these syllables, so auto-restore reverts them; upstream keeps them
+telex	nddm	nđm	nddm	vietc's spelling table rejects these syllables, so auto-restore reverts them; upstream keeps them
+telex	NDD	NĐ	NDD	vietc's spelling table rejects these syllables, so auto-restore reverts them; upstream keeps them
+telex	NDd	NĐ	NDd	vietc's spelling table rejects these syllables, so auto-restore reverts them; upstream keeps them
+telex	DDD	DD	D	vietc consumes the trigger key when undoing dd; upstream appends it
+telex	NDDD	NDD	ND	vietc consumes the trigger key when undoing dd; upstream appends it
+telex	luoojcw	lược	luoojcw	upstream turns uô into ươ when w follows; vietc has no such swap
+telex	Thuow	Thuơ	Thươ	upstream keeps the single-horn uơ after h/kh/qu/th; vietc always spreads both horns
+telex	wowfi	ười	wời	upstream row uses the telex_w variant (w → ư); vietc has no w2u
+telex	catr	catr	cảt	upstream refuses a mark or tone that would make the syllable invalid; vietc applies it so unfinished words still compose (abdo + w → abdơ)
+telex	toowi	tơi	tôwi	upstream re-marks a letter that already carries a mark (oo→ô, then ow→ơ on the same letter); vietc keeps the first mark and types w literally
+telex	tosos	tôs	tốs	upstream undoes the tone when the tone key repeats after the cluster changed (tôs); vietc keeps the tone and types the key literally (tốs)
+telex	wiw	uiw	wiw	upstream row uses the telex_w variant (w → ư); vietc has no w2u
+telex	duwoi	dươi	dưoi	upstream spreads the horn across the vowel pair (uơ/ưo → ươ) once another letter follows; vietc horns one letter only
+telex	kimso	kímo	kimó	vietc moves the tone when the vowel cluster grows; upstream keeps it on the first vowel
+telex	NGUOIW	NGƯƠI	NGUƠI	upstream spreads the horn across the vowel pair (uơ/ưo → ươ) once another letter follows; vietc horns one letter only
+vni	o55	o5	ọ5	vietc does not undo a repeated VNI tone key
+telex	duwongwj	duongwj	dượng	upstream refuses a mark or tone that would make the syllable invalid; vietc applies it so unfinished words still compose (abdo + w → abdơ)
+telex	buwoo	buô	bưô	upstream turns a horned pair back into uô when o follows; vietc keeps the horn
+telex	buowco	buôc	bươco	upstream turns a horned pair back into uô when o follows; vietc keeps the horn
+telex	cuoiwo	cuôi	cuơio	upstream turns a horned pair back into uô when o follows; vietc keeps the horn
+telex	acha	acha	âch	upstream refuses a mark or tone that would make the syllable invalid; vietc applies it so unfinished words still compose (abdo + w → abdơ)

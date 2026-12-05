@@ -1,0 +1,117 @@
+method	keys	expected	source	reason
+telex	vaix	vai	bamboo-vi/bamboo-core tests/skey_comparison_suite.rs	backspace suite (out of scope)
+telex	tieengs	tiêng	bamboo-vi/bamboo-core tests/skey_comparison_suite.rs	backspace suite (out of scope)
+telex	dduwowcj	đươc	bamboo-vi/bamboo-core tests/skey_comparison_suite.rs	backspace suite (out of scope)
+telex	tieengs	tiên	bamboo-vi/bamboo-core tests/skey_comparison_suite.rs	backspace suite (out of scope)
+telex	dd	d	bamboo-vi/bamboo-core tests/skey_comparison_suite.rs	backspace suite (out of scope)
+telex	oo	o	bamboo-vi/bamboo-core tests/skey_comparison_suite.rs	backspace suite (out of scope)
+telex	aws	ă	bamboo-vi/bamboo-core tests/skey_comparison_suite.rs	backspace suite (out of scope)
+telex	tieeng	tiên	bamboo-vi/bamboo-core tests/skey_comparison_suite.rs	backspace suite (out of scope)
+telex	tie	ti	bamboo-vi/bamboo-core tests/skey_comparison_suite.rs	backspace suite (out of scope)
+telex	xin		bamboo-vi/bamboo-core tests/skey_comparison_suite.rs	backspace suite (out of scope)
+vni	a81	ă	bamboo-vi/bamboo-core tests/skey_comparison_suite.rs	backspace suite (out of scope)
+vni	tie6ng1	tiêng	bamboo-vi/bamboo-core tests/skey_comparison_suite.rs	backspace suite (out of scope)
+vni	d9	d	bamboo-vi/bamboo-core tests/skey_comparison_suite.rs	backspace suite (out of scope)
+vni	a61	a	bamboo-vi/bamboo-core tests/skey_comparison_suite.rs	backspace suite (out of scope)
+telexshortw	w	ư	bamboo-vi/bamboo-core tests/skey_comparison_suite.rs	input method TelexShortW not supported by vietc
+telexshortw	ws	ứ	bamboo-vi/bamboo-core tests/skey_comparison_suite.rs	input method TelexShortW not supported by vietc
+telexshortw	wf	ừ	bamboo-vi/bamboo-core tests/skey_comparison_suite.rs	input method TelexShortW not supported by vietc
+telexshortw	ow	ơ	bamboo-vi/bamboo-core tests/skey_comparison_suite.rs	input method TelexShortW not supported by vietc
+telexshortw	ows	ớ	bamboo-vi/bamboo-core tests/skey_comparison_suite.rs	input method TelexShortW not supported by vietc
+telexshortw	aw	ă	bamboo-vi/bamboo-core tests/skey_comparison_suite.rs	input method TelexShortW not supported by vietc
+telexshortw	dd	đ	bamboo-vi/bamboo-core tests/skey_comparison_suite.rs	input method TelexShortW not supported by vietc
+telexshortw	aa	â	bamboo-vi/bamboo-core tests/skey_comparison_suite.rs	input method TelexShortW not supported by vietc
+telexshortw	ee	ê	bamboo-vi/bamboo-core tests/skey_comparison_suite.rs	input method TelexShortW not supported by vietc
+telexshortw	oo	ô	bamboo-vi/bamboo-core tests/skey_comparison_suite.rs	input method TelexShortW not supported by vietc
+telexshortw	tieengs	tiếng	bamboo-vi/bamboo-core tests/skey_comparison_suite.rs	input method TelexShortW not supported by vietc
+telexshortw	dduwowcj	được	bamboo-vi/bamboo-core tests/skey_comparison_suite.rs	input method TelexShortW not supported by vietc
+telexshortw	ww	w	bamboo-vi/bamboo-core tests/skey_comparison_suite.rs	input method TelexShortW not supported by vietc
+telexbracketuo	]	ư	bamboo-vi/bamboo-core tests/skey_comparison_suite.rs	input method TelexBracketUO not supported by vietc
+telexbracketuo	[	ơ	bamboo-vi/bamboo-core tests/skey_comparison_suite.rs	input method TelexBracketUO not supported by vietc
+telexbracketuo	]s	ứ	bamboo-vi/bamboo-core tests/skey_comparison_suite.rs	input method TelexBracketUO not supported by vietc
+telexbracketuo	[s	ớ	bamboo-vi/bamboo-core tests/skey_comparison_suite.rs	input method TelexBracketUO not supported by vietc
+telexbracketuo	dd][cj	được	bamboo-vi/bamboo-core tests/skey_comparison_suite.rs	input method TelexBracketUO not supported by vietc
+telexbracketuo	ng][if	người	bamboo-vi/bamboo-core tests/skey_comparison_suite.rs	input method TelexBracketUO not supported by vietc
+telex	tiees	tiế	bamboo-vi/bamboo-core tests/hoa_style_tone_open_pair.rs	ToneStyle::Modern variant (style not configurable in vietc)
+telex	vieej	việ	bamboo-vi/bamboo-core tests/hoa_style_tone_open_pair.rs	ToneStyle::Modern variant (style not configurable in vietc)
+telex	chuaar	chuẩ	bamboo-vi/bamboo-core tests/hoa_style_tone_open_pair.rs	ToneStyle::Modern variant (style not configurable in vietc)
+telex	khuyeens	khuyến	bamboo-vi/bamboo-core tests/hoa_style_tone_open_pair.rs	ToneStyle::Modern variant (style not configurable in vietc)
+vni	tie61	tiế	bamboo-vi/bamboo-core tests/hoa_style_tone_open_pair.rs	ToneStyle::Modern variant (style not configurable in vietc)
+vni	vie65	việ	bamboo-vi/bamboo-core tests/hoa_style_tone_open_pair.rs	ToneStyle::Modern variant (style not configurable in vietc)
+vni	chua63	chuẩ	bamboo-vi/bamboo-core tests/hoa_style_tone_open_pair.rs	ToneStyle::Modern variant (style not configurable in vietc)
+vni	khuye6n1	khuyến	bamboo-vi/bamboo-core tests/hoa_style_tone_open_pair.rs	ToneStyle::Modern variant (style not configurable in vietc)
+telex	hoaf	hòa	bamboo-vi/bamboo-core tests/hoa_style_tone_open_pair.rs	ToneStyle::Modern variant (style not configurable in vietc)
+vni	hoa2	hòa	bamboo-vi/bamboo-core tests/hoa_style_tone_open_pair.rs	ToneStyle::Modern variant (style not configurable in vietc)
+telex	faayj	fậy	bamboo-vi/bamboo-core tests/extended_onsets.rs	requires extended_onsets config (feature absent in vietc)
+telex	jaayj	jậy	bamboo-vi/bamboo-core tests/extended_onsets.rs	requires extended_onsets config (feature absent in vietc)
+telex	waayj	wậy	bamboo-vi/bamboo-core tests/extended_onsets.rs	requires extended_onsets config (feature absent in vietc)
+telex	fair	fải	bamboo-vi/bamboo-core tests/extended_onsets.rs	requires extended_onsets config (feature absent in vietc)
+telex	q	DauSac	bamboo-vi/bamboo-core tests/extended_onsets.rs	requires extended_onsets config (feature absent in vietc)
+telex	a	A_Â	bamboo-vi/bamboo-core tests/extended_onsets.rs	requires extended_onsets config (feature absent in vietc)
+telex	just	jút	bamboo-vi/bamboo-core tests/extended_onsets.rs	requires extended_onsets config (feature absent in vietc)
+telex	ferry	fery	bamboo-vi/bamboo-core tests/extended_onsets.rs	requires extended_onsets config (feature absent in vietc)
+telex	zaayj	zậy	bamboo-vi/bamboo-core tests/extended_onsets.rs	requires extended_onsets config (feature absent in vietc)
+telex	vieetj	việt	bamboo-vi/bamboo-core tests/extended_onsets.rs	requires extended_onsets config (feature absent in vietc)
+telex	tieengs	tiếng	bamboo-vi/bamboo-core tests/extended_onsets.rs	requires extended_onsets config (feature absent in vietc)
+telex	JAAYJ	JẬY	bamboo-vi/bamboo-core tests/extended_onsets.rs	requires extended_onsets config (feature absent in vietc)
+telex	Jaayj	Jậy	bamboo-vi/bamboo-core tests/extended_onsets.rs	requires extended_onsets config (feature absent in vietc)
+telex	JAAYJ	JAAYJ	bamboo-vi/bamboo-core tests/extended_onsets.rs	requires extended_onsets config (feature absent in vietc)
+telex	Jaayj	Jaayj	bamboo-vi/bamboo-core tests/extended_onsets.rs	requires extended_onsets config (feature absent in vietc)
+telex	jaayj<	jậ	bamboo-vi/bamboo-core tests/extended_onsets.rs	requires extended_onsets config (feature absent in vietc)
+telex	jaayj<y	jậy	bamboo-vi/bamboo-core tests/extended_onsets.rs	requires extended_onsets config (feature absent in vietc)
+telex	jaayj<	jaay	bamboo-vi/bamboo-core tests/extended_onsets.rs	requires extended_onsets config (feature absent in vietc)
+telex	zaayj<	zậ	bamboo-vi/bamboo-core tests/extended_onsets.rs	requires extended_onsets config (feature absent in vietc)
+telex	jaayj!	jaayj	bamboo-vi/bamboo-core tests/extended_onsets.rs	requires extended_onsets config (feature absent in vietc)
+telex	jaayj-	jậy	bamboo-vi/bamboo-core tests/extended_onsets.rs	requires extended_onsets config (feature absent in vietc)
+telex	jaayj+	jaayj	bamboo-vi/bamboo-core tests/extended_onsets.rs	requires extended_onsets config (feature absent in vietc)
+telex	NHUWGX	NHỮG	bamboo-vi/bamboo-core tests/extended_finals.rs	requires extended_finals config (feature absent in vietc)
+telex	Minkf	Mìnk	bamboo-vi/bamboo-core tests/extended_finals.rs	requires extended_finals config (feature absent in vietc)
+telex	miasnk	míank	bamboo-vi/bamboo-core tests/extended_finals.rs	requires extended_finals config (feature absent in vietc)
+telex	mianks	mianks	bamboo-vi/bamboo-core tests/extended_finals.rs	requires extended_finals config (feature absent in vietc)
+telex	maisnk	máink	bamboo-vi/bamboo-core tests/extended_finals.rs	requires extended_finals config (feature absent in vietc)
+telex	mainks	mainks	bamboo-vi/bamboo-core tests/extended_finals.rs	requires extended_finals config (feature absent in vietc)
+telex	book	bôk	bamboo-vi/bamboo-core tests/extended_finals.rs	requires extended_finals config (feature absent in vietc)
+telex	book	book	bamboo-vi/bamboo-core tests/extended_finals.rs	requires extended_finals config (feature absent in vietc)
+telex	Muoiwq	Muoiwq	BambooEngine/bamboo-core bamboo_test.go	EnglishMode output not modelled
+telex	Thuow	Thu	BambooEngine/bamboo-core bamboo_test.go	needs backspace / restore / mixed-mode steps
+telex	loanj	loạn	BambooEngine/bamboo-core bamboo_test.go	mixed English/Vietnamese mode steps
+telex	loanj	lọa	BambooEngine/bamboo-core bamboo_test.go	needs backspace / restore / mixed-mode steps
+telex		lọa	BambooEngine/bamboo-core bamboo_test.go	needs backspace / restore / mixed-mode steps
+telex	VIEETJ	VIỆ	BambooEngine/bamboo-core bamboo_test.go	needs backspace / restore / mixed-mode steps
+telex	VIEETJ	VIEEJQ	BambooEngine/bamboo-core bamboo_test.go	EnglishMode output not modelled
+telex		IB	BambooEngine/bamboo-core bamboo_test.go	EnglishMode output not modelled
+telex	noww	noww	BambooEngine/bamboo-core bamboo_test.go	EnglishMode output not modelled
+telex	sawss	sawss	BambooEngine/bamboo-core bamboo_test.go	EnglishMode output not modelled
+telex	a	]a	BambooEngine/bamboo-core bamboo_test.go	mixed English/Vietnamese mode steps
+telex	]]a	]a	BambooEngine/bamboo-core bamboo_test.go	bracket transform keys not supported
+telex	]]a[	ơ	BambooEngine/bamboo-core bamboo_test.go	bracket transform keys not supported
+telex	{	Ơ	BambooEngine/bamboo-core bamboo_test.go	bracket transform keys not supported
+telex	hanhj	hạn	BambooEngine/bamboo-core bamboo_test.go	needs backspace / restore / mixed-mode steps
+telex	[[	[	BambooEngine/bamboo-core bamboo_test.go	EnglishMode output not modelled
+telex	ww	w	BambooEngine/bamboo-core bamboo_test.go	EnglishMode output not modelled
+telex	wiw	wiw	BambooEngine/bamboo-core bamboo_test.go	EnglishMode output not modelled
+telex		reffresh	BambooEngine/bamboo-core bamboo_test.go	EnglishMode output not modelled
+telex		refresh	BambooEngine/bamboo-core bamboo_test.go	needs backspace / restore / mixed-mode steps
+telex	reff	rè	BambooEngine/bamboo-core bamboo_test.go	needs backspace / restore / mixed-mode steps
+telex	tooi oo HIEEUR	HIỂU	BambooEngine/bamboo-core bamboo_test.go	multi-word input; expectation covers the last word only
+telex	{s	Ớ	BambooEngine/bamboo-core bamboo_test.go	bracket transform keys not supported
+telex	choas	choá	BambooEngine/bamboo-core bamboo_test.go	non-standard tone style flags (EstdFlags &^ EstdToneStyle)
+telex	bieecs	biếc	BambooEngine/bamboo-core bamboo_test.go	non-standard tone style flags (EstdFlags &^ EstdToneStyle)
+telex	uese	uế	BambooEngine/bamboo-core bamboo_test.go	non-standard tone style flags (EstdFlags &^ EstdToneStyle)
+telex	duwongj tooi	tooi	BambooEngine/bamboo-core bamboo_test.go	needs backspace / restore / mixed-mode steps
+telex	112	1â	BambooEngine/bamboo-core bamboo_test.go	input method "Microsoft layout" not supported by vietc
+telex	112	12	BambooEngine/bamboo-core bamboo_test.go	input method "Microsoft layout" not supported by vietc
+telex	d[]ng9 t4i	t4i	BambooEngine/bamboo-core bamboo_test.go	input method "Microsoft layout" not supported by vietc
+telex	loz	loz	BambooEngine/bamboo-core bamboo_test.go	z-processing not supported
+telex	losz	lo	BambooEngine/bamboo-core bamboo_test.go	z-processing not supported
+telex	losz	losz	BambooEngine/bamboo-core bamboo_test.go	EnglishMode output not modelled
+telex	tôifs	tối	BambooEngine/bamboo-core bamboo_test.go	pre-composed Vietnamese input keys
+telex	tôifs	tôifs	BambooEngine/bamboo-core bamboo_test.go	EnglishMode output not modelled
+telex	tốif	tồi	BambooEngine/bamboo-core bamboo_test.go	pre-composed Vietnamese input keys
+telex	tốif	tốif	BambooEngine/bamboo-core bamboo_test.go	EnglishMode output not modelled
+telex	tốiz	tôi	BambooEngine/bamboo-core bamboo_test.go	z-processing not supported
+telex	[[oo	[ô	BambooEngine/bamboo-core bamboo_test.go	bracket transform keys not supported
+telex	oo]	ôư	BambooEngine/bamboo-core bamboo_test.go	bracket transform keys not supported
+telex	turyn	tủ	BambooEngine/bamboo-core bamboo_test.go	needs backspace / restore / mixed-mode steps
+telex	chuyểnz	chuyên	BambooEngine/bamboo-core bamboo_test.go	z-processing not supported
+telex		t	BambooEngine/bamboo-core bamboo_test.go	needs backspace / restore / mixed-mode steps

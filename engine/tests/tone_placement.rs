@@ -112,3 +112,49 @@ fn onset_glide_and_cluster_tone_placement() {
     }
     assert!(fails.is_empty(), "tone placement mismatches:\n{}", fails.join("\n"));
 }
+
+/// Regression: the horn must land on the letter that keeps the syllable
+/// spellable. "luu" + w horns the first u ("lưu"), not the last one ("luư"),
+/// and the tone then follows the horned vowel.
+#[test]
+fn horn_lands_on_the_letter_that_keeps_the_syllable_valid() {
+    for (keys, want) in [
+        ("luuw", "lưu"),
+        ("luuwf", "lừu"),
+        ("luuws", "lứu"),
+        ("luuwj", "lựu"),
+        ("huuw", "hưu"),
+        ("cuuwf", "cừu"),
+        ("uuw", "ưu"),
+    ] {
+        assert_eq!(telex(keys), want, "{keys}");
+        assert_eq!(committed(InputMethod::Telex, keys), want, "{keys} committed");
+    }
+    assert_eq!(vni("luu7"), "lưu");
+}
+
+/// Regression: a second vowel that already carries a mark still takes the tone
+/// (oă, uă), like the unmarked oa does.
+#[test]
+fn tone_lands_on_a_marked_second_vowel() {
+    for (keys, want) in [
+        ("ngoawngf", "ngoằng"),
+        ("hoacwj", "hoặc"),
+        ("hoawcs", "hoắc"),
+        ("quawfng", "quằng"),
+    ] {
+        assert_eq!(telex(keys), want, "{keys}");
+        assert_eq!(committed(InputMethod::Telex, keys), want, "{keys} committed");
+    }
+    for (keys, want) in [
+        ("ngoa8ng2", "ngoằng"),
+        ("hoa8c5", "hoặc"),
+    ] {
+        assert_eq!(vni(keys), want, "{keys}");
+        assert_eq!(committed(InputMethod::Vni, keys), want, "{keys} committed");
+    }
+    // VNI can build the uă rime (`hua8ng2`), which vietc's spelling table does
+    // not know — like upstream's — so only the composing text is asserted here:
+    // the tone still belongs on the second vowel.
+    assert_eq!(vni("hua8ng2"), "huằng");
+}
