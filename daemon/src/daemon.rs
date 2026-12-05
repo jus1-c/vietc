@@ -7,7 +7,7 @@ use vietc_engine::{Engine, EngineEvent, EventStore, InputEvent, InputMethod};
 
 use crate::app_state::AppStateManager;
 use crate::commands::OutputCommand;
-use crate::config::Config;
+use crate::config::{next_mode, Config, Mode};
 use crate::event::is_flush_char;
 use crate::log::log_info;
 
@@ -44,15 +44,32 @@ pub struct Daemon {
 }
 
 impl Daemon {
-    pub fn new(config: Config, config_path: PathBuf, engine_enabled: Arc<AtomicBool>) -> Self {
-        let method = match config.input_method.as_str() {
-            "vni" => InputMethod::Vni,
+    pub fn new(mut config: Config, config_path: PathBuf, engine_enabled: Arc<AtomicBool>) -> Self {
+        // A selected method outside a custom cycle (e.g. VNI with
+        // `mode_cycle = ["en", "telex"]`) would make the first toggle skip a
+        // mode. Fall back to the first Vietnamese mode in the cycle, else EN.
+        let mut selected = Mode::from_input_method(&config.input_method);
+        if config.start_enabled && !config.mode_cycle.contains(&selected) {
+            selected = config
+                .mode_cycle
+                .iter()
+                .copied()
+                .find(|mode| *mode != Mode::En)
+                .unwrap_or(Mode::En);
+            if selected != Mode::En {
+                config.input_method = selected.as_str().into();
+            }
+        }
+        let start_enabled = config.start_enabled && selected != Mode::En;
+
+        let method = match selected {
+            Mode::Vni => InputMethod::Vni,
             _ => InputMethod::Telex,
         };
         let mut engine = Engine::new(method);
-        engine.set_enabled(config.start_enabled);
+        engine.set_enabled(start_enabled);
         engine.set_auto_restore(config.auto_restore.enabled);
-        engine_enabled.store(config.start_enabled, Ordering::SeqCst);
+        engine_enabled.store(start_enabled, Ordering::SeqCst);
 
         for (shortcut, expansion) in &config.macros {
             engine.add_macro(shortcut.clone(), expansion.clone());
@@ -64,8 +81,9 @@ impl Daemon {
             config.app_state.bypass_apps.clone(),
             config.app_state.terminal_apps.clone(),
             config.app_state.terminal_input_method.clone(),
+            config.mode_cycle.clone(),
             config.input_method.clone(),
-            config.start_enabled,
+            start_enabled,
         );
         app_state.load_overrides();
         app_state.set_password_config(
@@ -137,22 +155,27 @@ impl Daemon {
     }
 
     pub fn toggle_method(&mut self) {
-        let is_enabled = self.engine.is_enabled();
-        let current_method = self.config.input_method.as_str();
-
-        let (new_enabled, new_method) = if !is_enabled {
-            (true, "vni")
-        } else if current_method == "vni" {
-            (true, "telex")
+        // Advance the *selected* mode, never the effective mode forced by a
+        // password field or app rule. `global_enabled` stays true through those
+        // overrides, so the cycle keeps its position.
+        let selected = if self.app_state.global_enabled() {
+            Mode::from_input_method(&self.config.input_method)
         } else {
-            (false, "telex")
+            Mode::En
+        };
+        let next = next_mode(selected, &self.config.mode_cycle);
+        let new_enabled = next != Mode::En;
+        let new_method = if next == Mode::En {
+            self.config.input_method.clone()
+        } else {
+            next.as_str().to_string()
         };
 
         self.engine.set_enabled(new_enabled);
         self.engine_enabled.store(new_enabled, Ordering::SeqCst);
-        self.config.input_method = new_method.into();
+        self.config.input_method = new_method.clone();
         self.app_state.set_global_enabled(new_enabled);
-        self.app_state.set_global_method(new_method);
+        self.app_state.set_global_method(&new_method);
         self.app_state.clear_overrides();
         let effective = self.app_state.effective_method();
         let engine_method = match effective {
@@ -234,6 +257,7 @@ impl Daemon {
                     new_config.app_state.bypass_apps.clone(),
                     new_config.app_state.terminal_apps.clone(),
                     new_config.app_state.terminal_input_method.clone(),
+                    new_config.mode_cycle.clone(),
                 );
 
                 let effective = self.app_state.effective_method();
@@ -369,8 +393,8 @@ impl Daemon {
         };
 
         if is_flush_char(ch) {
-            self.event_store.push(InputEvent::Flush(ch));
             let to_commit = self.word_to_commit();
+            self.event_store.push(InputEvent::Flush(ch));
             let screen_now = self.keymap_screen_string(ch);
             let corrected = !self.screen_output.is_empty() && to_commit != self.screen_output;
             if corrected {
@@ -448,14 +472,21 @@ impl Daemon {
             return commands;
         }
 
-        self.event_store.push(InputEvent::Backspace);
-
-        match self.event_store.pop() {
-            Some(InputEvent::Backspace) => {
-                self.event_store.pop();
+        if method == InputMethod::Telex {
+            // Telex cancellation is part of the replay history: keep the
+            // backspace event so the engine can drop the whole composed raw
+            // unit and preserve a cancelled word's literal lock.
+            self.event_store.push(InputEvent::Backspace);
+        } else {
+            // VNI keeps the raw cursor semantics: drop the last raw key.
+            self.event_store.push(InputEvent::Backspace);
+            match self.event_store.pop() {
+                Some(InputEvent::Backspace) => {
+                    self.event_store.pop();
+                }
+                Some(_) => {}
+                None => {}
             }
-            Some(_) => {}
-            None => {}
         }
 
         let (new_output, _) = if self.event_store.is_empty() {
@@ -483,19 +514,30 @@ impl Daemon {
         if !new_output.is_empty() {
             commands.push(OutputCommand::Type(new_output.clone()));
         }
+        if new_output.is_empty() {
+            // No composing word left: drop stale events so the next backspace
+            // is treated as a plain deletion again.
+            self.event_store.clear();
+        }
         self.screen_output = new_output;
 
         commands
     }
 
     pub fn word_to_commit(&self) -> String {
-        if self.config.auto_restore.enabled {
-            let raw = self.event_store.raw_keystrokes();
-            if Engine::should_restore_word(&self.screen_output, &raw) {
-                return raw;
-            }
+        if self.event_store.is_empty() {
+            return self.screen_output.clone();
         }
-        self.screen_output.clone()
+        let method = match self.config.input_method.as_str() {
+            "vni" => InputMethod::Vni,
+            _ => InputMethod::Telex,
+        };
+        Engine::replay_word_to_commit(
+            method,
+            &self.config.macros,
+            &self.event_store,
+            self.config.auto_restore.enabled,
+        )
     }
 
     pub fn replay_reset(&mut self) {
@@ -555,25 +597,52 @@ mod tests {
     }
 
     fn simulate(seq: &str) -> String {
+        simulate_with(seq, true)
+    }
+
+    fn feed(d: &mut Daemon, screen: &mut String, seq: &str) {
+        for ch in seq.chars() {
+            if ch == BS {
+                if d.keymap_mode {
+                    screen.pop(); // X forwards the backspace, removing one char
+                }
+                let cmds = d.replay_backspace();
+                apply(screen, &cmds);
+            } else {
+                if d.keymap_mode {
+                    screen.push(ch); // X forwards the raw keystroke
+                }
+                let cmds = d.replay_and_inject(ch);
+                apply(screen, &cmds);
+            }
+        }
+    }
+
+    fn simulate_with(seq: &str, keymap: bool) -> String {
         let mut d = Daemon::new(
             Config::default(),
             PathBuf::from("/tmp/vietc_test_config.toml"),
             Arc::new(AtomicBool::new(true)),
         );
-        d.keymap_mode = true;
+        d.keymap_mode = keymap;
         d.engine.set_enabled(true);
         let mut screen = String::new();
-        for ch in seq.chars() {
-            if ch == BS {
-                screen.pop(); // X forwards the backspace, removing one char
-                let cmds = d.replay_backspace();
-                apply(&mut screen, &cmds);
-            } else {
-                screen.push(ch); // X forwards the raw keystroke
-                let cmds = d.replay_and_inject(ch);
-                apply(&mut screen, &cmds);
-            }
-        }
+        feed(&mut d, &mut screen, seq);
+        screen
+    }
+
+    fn simulate_telex(seq: &str, keymap: bool) -> String {
+        let mut cfg = Config::default();
+        cfg.input_method = "telex".into();
+        let mut d = Daemon::new(
+            cfg,
+            PathBuf::from("/tmp/vietc_test_config.toml"),
+            Arc::new(AtomicBool::new(true)),
+        );
+        d.keymap_mode = keymap;
+        d.engine.set_enabled(true);
+        let mut screen = String::new();
+        feed(&mut d, &mut screen, seq);
         screen
     }
 
@@ -601,9 +670,123 @@ mod tests {
     }
 
     #[test]
+    fn telex_cancel_survives_edits_and_replay() {
+        // Cancelling a Telex mark keeps the rest of the word literal, both in
+        // the X11 keymap replay (originals forwarded) and grab-style replay.
+        for keymap in [true, false] {
+            assert_eq!(
+                simulate_telex(&format!("x telee{BS}x "), keymap),
+                "x telx ",
+                "keymap={keymap}"
+            );
+            // Backspacing a composed mark drops the whole raw unit so the
+            // deleted character cannot come back as "ă" from the leftover "a".
+            assert_eq!(
+                simulate_telex(&format!("x aa{BS}w "), keymap),
+                "x w ",
+                "keymap={keymap}"
+            );
+        }
+    }
+
+    #[test]
+    fn telex_cancel_does_not_carry_to_next_word() {
+        // A fresh word after the separator uses Telex again.
+        assert_eq!(simulate_telex("telee aas ", true), "tele ấ ");
+    }
+
+    #[test]
+    fn telex_cancel_does_not_survive_mode_or_app_change() {
+        let mut cfg = Config::default();
+        cfg.input_method = "telex".into();
+        let mut d = Daemon::new(
+            cfg,
+            PathBuf::from("/tmp/vietc_test_config.toml"),
+            Arc::new(AtomicBool::new(true)),
+        );
+        d.keymap_mode = true;
+        d.engine.set_enabled(true);
+        let mut screen = String::new();
+
+        feed(&mut d, &mut screen, "telee");
+        // Mode change resets the composing word and its literal lock.
+        d.engine.set_enabled(true);
+        d.engine.set_method(InputMethod::Telex);
+        d.replay_reset();
+        screen.clear(); // new field after the change
+        feed(&mut d, &mut screen, "aas ");
+        assert_eq!(screen, "ấ ");
+
+        // App change takes the daemon reset path (engine reset + replay reset).
+        screen.clear();
+        feed(&mut d, &mut screen, "telee");
+        d.engine.reset();
+        d.replay_reset();
+        d.check_app_change_with("other".into());
+        screen.clear();
+        feed(&mut d, &mut screen, "aas ");
+        assert_eq!(screen, "ấ ");
+    }
+
+    #[test]
+    fn word_to_commit_falls_back_to_screen_without_events() {
+        let mut d = Daemon::new(
+            Config::default(),
+            PathBuf::from("/tmp/vietc_test_config.toml"),
+            Arc::new(AtomicBool::new(true)),
+        );
+        d.screen_output = "abc".into();
+        d.event_store.clear();
+        assert_eq!(d.word_to_commit(), "abc");
+    }
+
+    #[test]
     fn keymap_multiple_words_no_bleed() {
         assert_eq!(simulate("to6 tie6ng1 "), "tô tiếng ");
         assert_eq!(simulate("tie6ng1 to6 "), "tiếng tô ");
+    }
+
+    #[test]
+    fn mode_cycle_selected_telex_under_effective_en_advances_to_en() {
+        let mut cfg = Config::default();
+        cfg.input_method = "telex".into();
+        cfg.start_enabled = true;
+        cfg.mode_cycle = vec![crate::config::Mode::En, crate::config::Mode::Telex];
+        let mut d = Daemon::new(
+            cfg,
+            PathBuf::from("/tmp/vietc_test_mode_cycle.toml"),
+            Arc::new(AtomicBool::new(true)),
+        );
+
+        // Password/app policy disables the engine without moving the selected mode.
+        d.engine.set_enabled(false);
+        assert_eq!(d.config.input_method, "telex");
+
+        d.toggle_method();
+
+        // Selected Telex wraps to EN in the two-mode cycle instead of VNI.
+        assert!(!d.engine.is_enabled());
+        assert_eq!(d.config.input_method, "telex");
+
+        d.toggle_method();
+        assert!(d.engine.is_enabled());
+        assert_eq!(d.config.input_method, "telex");
+    }
+
+    #[test]
+    fn mode_cycle_start_missing_selected_method_uses_first_vietnamese_mode() {
+        let mut cfg = Config::default();
+        cfg.input_method = "vni".into();
+        cfg.start_enabled = true;
+        cfg.mode_cycle = vec![crate::config::Mode::En, crate::config::Mode::Telex];
+        let d = Daemon::new(
+            cfg,
+            PathBuf::from("/tmp/vietc_test_mode_cycle_start.toml"),
+            Arc::new(AtomicBool::new(true)),
+        );
+
+        assert_eq!(d.config.input_method, "telex");
+        assert!(d.engine.is_enabled());
     }
 
     #[test]

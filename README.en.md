@@ -109,7 +109,7 @@ Viet+ is tested and optimized across modern hype, gaming, and mainstream Linux d
 
 | Action | Shortcut / Command |
 | :--- | :--- |
-| **Cycle 3 Modes** (EN ➔ VNI ➔ TELEX) | **`Ctrl + Space`** / `Ctrl + Shift` (or left-click tray icon) |
+| **Cycle 3 Modes** (EN ➔ VNI ➔ TELEX) | **`Ctrl + Space`** (toggles on Space press) / **`Ctrl + Shift`** (toggles on release; both modifiers are forwarded, so `Ctrl+Shift+…` app shortcuts keep working) / left-click tray icon |
 | **Check Current Status** | `vietcctl status` |
 | **Switch Method via CLI** | `vietcctl method telex` / `vietcctl method vni` |
 | **Restart Service** | `systemctl --user restart vietc.service` |
@@ -122,10 +122,30 @@ Configuration file location: `~/.config/vietc/config.toml`
 
 ```toml
 input_method = "telex"          # "telex" or "vni"
-toggle_key = "space"            # Ctrl+Space for VN/EN toggle
+# mode_cycle = ["en", "telex"]  # Cycle order; omit for EN → VNI → Telex
+toggle_key = "space"            # Ctrl+Space for VN/EN toggle (on Space press)
+                                # "shift": Ctrl+Shift toggles on first release; both
+                                #   modifiers are forwarded, so Ctrl+Shift+... app
+                                #   shortcuts never toggle and always reach the app.
+                                # "ctrl": Ctrl alone toggles on release.
+                                # "alt": Ctrl+Alt toggles on first release.
+                                # Modifier toggles fire only when no other key was
+                                #   pressed while the chord was held (letters, arrows
+                                #   or a third modifier cancel it).
 start_enabled = true            # Enable Vietnamese on startup
 grab = true                     # Direct hardware evdev grab
 deduplicate_keys = false        # Let engine handle consecutive letters (aa, ee, dd)
+
+# Per-app output-method overrides. Use `smooth` where a Chromium input
+# (the omnibox/address bar) duplicates a character on Vietnamese replacement
+# (e.g. `aa` renders `aâ`): VietC commits an invisible anchor (U+202F) on the
+# same Wayland text channel as the replacement, deletes backspaces + 1 via
+# uinput, then types the text. Costs one extra backspace per replacement.
+# `app_id` matches the focused app's class/app-id exactly, case-insensitive
+# (`google-chrome-dev` and `kitty` do NOT match `google-chrome`).
+# [[output_overrides]]
+# app_id = "google-chrome"
+# method = "smooth"
 
 [auto_restore]
 enabled = true                  # Automatically restore English words on space
@@ -140,6 +160,35 @@ enabled = false                 # App-specific overrides (optional)
 "vs" = "với"
 "ng" = "người"
 ```
+
+### `smooth` output method (per-app)
+
+Normally VietC injects a replacement by deleting the composed characters and
+then sending the word through the Wayland text channel (`wtype`), falling back
+to the clipboard when needed. Some Chromium inputs — most notably the omnibox
+/ address bar — duplicate a character in that flow (`aa` renders `aâ`).
+
+For those apps, set an override:
+
+```toml
+[[output_overrides]]
+app_id = "google-chrome"
+method = "smooth"
+```
+
+`smooth` mirrors fcitx5-lotus's "Uinput (Smooth)": VietC first commits an
+invisible anchor (`U+202F`) on the same text channel as the replacement,
+deletes the anchor plus the composed text via uinput (`backspaces + 1`), then
+types the replacement. **Cost:** one extra backspace per replacement. It never
+falls back to the clipboard after deletion has begun, and if any step fails the
+replacement stops (no replay, no paste into whatever field now has focus).
+
+`app_id` matches the focused window's class/app-id **exactly**, case-insensitive
+(`Google-Chrome` matches `google-chrome`; `google-chrome-dev` and `kitty` do
+not). Absent overrides or `method = "default"` keep today's behaviour
+byte-for-byte. `smooth` requires a Wayland session with `wtype`; if the runtime
+cannot provide it, the problem is logged once and VietC falls back to default
+output so typing keeps working.
 
 ---
 

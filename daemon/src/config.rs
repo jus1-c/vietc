@@ -1,15 +1,141 @@
 // SPDX-License-Identifier: MIT
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 
 use serde::Deserialize;
+use vietc_protocol::inject::OutputMethod;
+
+/// One position in the native mode cycle. `En` is the engine-off state; `Vni`
+/// and `Telex` are the Vietnamese input methods.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    En,
+    Vni,
+    Telex,
+}
+
+impl Mode {
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "en" => Some(Self::En),
+            "vni" => Some(Self::Vni),
+            "telex" => Some(Self::Telex),
+            _ => None,
+        }
+    }
+
+    /// Map `input_method`/`terminal_input_method` the way the daemon always
+    /// has: only `vni` is VNI, everything else is Telex.
+    pub fn from_input_method(method: &str) -> Self {
+        match method {
+            "vni" => Self::Vni,
+            _ => Self::Telex,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::En => "en",
+            Self::Vni => "vni",
+            Self::Telex => "telex",
+        }
+    }
+}
+
+/// Advance one step in `cycle`. A mode missing from the cycle (e.g. VNI in a
+/// two-mode EN/Telex cycle) falls back to the first entry.
+pub fn next_mode(current: Mode, cycle: &[Mode]) -> Mode {
+    match cycle.iter().position(|mode| *mode == current) {
+        Some(index) => cycle[(index + 1) % cycle.len()],
+        None => cycle.first().copied().unwrap_or(Mode::En),
+    }
+}
+
+pub fn default_mode_cycle() -> Vec<Mode> {
+    vec![Mode::En, Mode::Vni, Mode::Telex]
+}
+
+fn deserialize_mode_cycle<'de, D>(deserializer: D) -> Result<Vec<Mode>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::Error;
+    let names = Vec::<String>::deserialize(deserializer)?;
+    if names.is_empty() {
+        return Err(D::Error::custom("mode_cycle must not be empty"));
+    }
+    let mut cycle = Vec::with_capacity(names.len());
+    for name in names {
+        let mode = Mode::from_name(&name)
+            .ok_or_else(|| D::Error::custom(format!("unknown mode_cycle entry: {}", name)))?;
+        if cycle.contains(&mode) {
+            return Err(D::Error::custom(format!(
+                "duplicate mode_cycle entry: {}",
+                name
+            )));
+        }
+        cycle.push(mode);
+    }
+    Ok(cycle)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputOverride {
+    /// Normalised (trimmed, lowercased) app id/class to match exactly.
+    pub app_id: String,
+    pub method: OutputMethod,
+}
+
+fn deserialize_output_overrides<'de, D>(deserializer: D) -> Result<Vec<OutputOverride>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::Error;
+
+    #[derive(Deserialize)]
+    struct Raw {
+        app_id: String,
+        method: String,
+    }
+
+    let raws = Vec::<Raw>::deserialize(deserializer)?;
+    let mut out = Vec::with_capacity(raws.len());
+    let mut seen = HashSet::new();
+    for raw in raws {
+        let app_id = raw.app_id.trim().to_lowercase();
+        if app_id.is_empty() {
+            return Err(D::Error::custom(
+                "output_overrides: app_id must not be empty",
+            ));
+        }
+        if !seen.insert(app_id.clone()) {
+            return Err(D::Error::custom(format!(
+                "output_overrides: duplicate app_id: {}",
+                app_id
+            )));
+        }
+        let method = OutputMethod::from_name(&raw.method).ok_or_else(|| {
+            D::Error::custom(format!("output_overrides: unknown method: {}", raw.method))
+        })?;
+        out.push(OutputOverride { app_id, method });
+    }
+    Ok(out)
+}
 
 #[derive(Debug, Deserialize)]
 #[allow(dead_code)]
 pub struct Config {
     #[serde(default = "default_input_method")]
     pub input_method: String,
+
+    /// Order the native toggle walks through. Names are lowercase: `en`,
+    /// `vni`, `telex`. Omitted keeps `["en", "vni", "telex"]`.
+    #[serde(
+        default = "default_mode_cycle",
+        deserialize_with = "deserialize_mode_cycle"
+    )]
+    pub mode_cycle: Vec<Mode>,
 
     #[serde(default = "default_toggle_key")]
     pub toggle_key: String,
@@ -77,6 +203,16 @@ pub struct Config {
     /// Set to `false` to force the legacy X11/evdev path.
     #[serde(default = "default_true")]
     pub auto_ibus: bool,
+
+    /// Per-app output-method overrides (e.g. use the `smooth` Unicode path in
+    /// Chromium's omnibox). `app_id` is matched exactly (case-insensitive)
+    /// against the focused window's class/app-id; absent rules default to
+    /// `OutputMethod::Default`.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_output_overrides"
+    )]
+    pub output_overrides: Vec<OutputOverride>,
 }
 
 fn default_dedup_window_ms() -> u64 {
@@ -283,6 +419,22 @@ fn default_vietnamese_apps() -> Vec<String> {
 }
 
 impl Config {
+    /// Resolve the output method for the focused app id/class. Matching is
+    /// exact and case-insensitive; an empty or unknown app id/class always
+    /// falls back to `OutputMethod::Default`. `google-chrome-dev` and `kitty`
+    /// never match a `google-chrome` rule because the whole string must equal.
+    pub fn output_method_for(&self, app_id: &str) -> OutputMethod {
+        let norm = app_id.trim().to_lowercase();
+        if norm.is_empty() {
+            return OutputMethod::Default;
+        }
+        self.output_overrides
+            .iter()
+            .find(|o| o.app_id == norm)
+            .map(|o| o.method)
+            .unwrap_or(OutputMethod::Default)
+    }
+
     pub fn load() -> Result<Self, Box<dyn std::error::Error>> {
         let paths = [
             dirs().map(|d| d.join("vietc").join("config.toml")),
@@ -332,6 +484,7 @@ impl Default for Config {
 
         Self {
             input_method: default_input_method(),
+            mode_cycle: default_mode_cycle(),
             toggle_key: default_toggle_key(),
             toggle_method_key: default_toggle_method_key(),
             start_enabled: default_start_enabled(),
@@ -347,6 +500,7 @@ impl Default for Config {
             deduplicate_two_back: false,
             deduplicate_window_ms: default_dedup_window_ms(),
             auto_ibus: true,
+            output_overrides: Vec::new(),
         }
     }
 }
@@ -674,6 +828,57 @@ toggle_method_key = "shift"
     }
 
     #[test]
+    fn mode_cycle_rejects_invalid_lists() {
+        for toml in [
+            r#"mode_cycle = []"#,
+            r#"mode_cycle = ["en", "en"]"#,
+            r#"mode_cycle = ["en", "unknown"]"#,
+        ] {
+            assert!(
+                toml::from_str::<Config>(toml).is_err(),
+                "should reject {toml}"
+            );
+        }
+    }
+
+    #[test]
+    fn mode_cycle_default_keeps_legacy_order() {
+        let config: Config = toml::from_str("").unwrap();
+        assert_eq!(config.mode_cycle, vec![Mode::En, Mode::Vni, Mode::Telex]);
+
+        let mut mode = Mode::En;
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            seen.push(mode);
+            mode = next_mode(mode, &config.mode_cycle);
+        }
+        assert_eq!(seen, vec![Mode::En, Mode::Vni, Mode::Telex, Mode::En]);
+    }
+
+    #[test]
+    fn mode_cycle_custom_two_modes_alternates() {
+        let config: Config = toml::from_str(r#"mode_cycle = ["en", "telex"]"#).unwrap();
+        assert_eq!(config.mode_cycle, vec![Mode::En, Mode::Telex]);
+        assert_eq!(next_mode(Mode::En, &config.mode_cycle), Mode::Telex);
+        assert_eq!(next_mode(Mode::Telex, &config.mode_cycle), Mode::En);
+    }
+
+    #[test]
+    fn mode_cycle_explicit_vni_outside_cycle_goes_to_en() {
+        assert_eq!(next_mode(Mode::Vni, &[Mode::En, Mode::Telex]), Mode::En);
+    }
+
+    #[test]
+    fn mode_cycle_loops_repeat() {
+        let cycle = [Mode::En, Mode::Telex];
+        let mut mode = Mode::En;
+        for _ in 0..5 {
+            mode = next_mode(mode, &cycle);
+        }
+        assert_eq!(mode, Mode::Telex);
+    }
+
+    #[test]
     fn default_grab_and_dedup_settings() {
         let def = Config::default();
         assert!(def.grab);
@@ -682,5 +887,123 @@ toggle_method_key = "shift"
         let parsed: Config = toml::from_str("").unwrap();
         assert!(parsed.grab);
         assert!(!parsed.deduplicate_keys);
+    }
+
+    #[test]
+    fn output_overrides_valid_parse() {
+        let toml = r#"
+[[output_overrides]]
+app_id = "google-chrome"
+method = "smooth"
+
+[[output_overrides]]
+app_id = "firefox"
+method = "default"
+"#;
+        let config: Config = toml::from_str(toml).unwrap();
+        assert_eq!(config.output_overrides.len(), 2);
+        assert_eq!(config.output_overrides[0].app_id, "google-chrome");
+        assert_eq!(
+            config.output_overrides[0].method,
+            OutputMethod::Smooth
+        );
+        assert_eq!(config.output_overrides[1].app_id, "firefox");
+        assert_eq!(config.output_overrides[1].method, OutputMethod::Default);
+    }
+
+    #[test]
+    fn output_overrides_unknown_method_is_load_error() {
+        let toml = r#"
+[[output_overrides]]
+app_id = "google-chrome"
+method = "clipboard"
+"#;
+        let result = toml::from_str::<Config>(toml);
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains("unknown method"), "got: {err}");
+    }
+
+    #[test]
+    fn output_overrides_duplicate_app_id_is_load_error() {
+        // Duplicates after lowercase normalisation, even with different casing.
+        let toml = r#"
+[[output_overrides]]
+app_id = "google-chrome"
+method = "smooth"
+
+[[output_overrides]]
+app_id = "Google-Chrome"
+method = "default"
+"#;
+        let result = toml::from_str::<Config>(toml);
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains("duplicate app_id"), "got: {err}");
+    }
+
+    #[test]
+    fn output_overrides_empty_app_id_is_load_error() {
+        let toml = r#"
+[[output_overrides]]
+app_id = ""
+method = "smooth"
+"#;
+        let result = toml::from_str::<Config>(toml);
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains("app_id must not be empty"), "got: {err}");
+    }
+
+    #[test]
+    fn output_overrides_absent_means_default() {
+        let config: Config = toml::from_str("").unwrap();
+        assert!(config.output_overrides.is_empty());
+        assert_eq!(config.output_method_for("google-chrome"), OutputMethod::Default);
+        assert_eq!(config.output_method_for(""), OutputMethod::Default);
+        assert_eq!(config.output_method_for("kitty"), OutputMethod::Default);
+
+        let def = Config::default();
+        assert!(def.output_overrides.is_empty());
+        assert_eq!(def.output_method_for("google-chrome"), OutputMethod::Default);
+    }
+
+    #[test]
+    fn output_method_matcher_exact_case_insensitive() {
+        let config: Config = toml::from_str(
+            r#"
+[[output_overrides]]
+app_id = "google-chrome"
+method = "smooth"
+"#,
+        )
+        .unwrap();
+
+        // Exact hit, case-insensitive.
+        assert_eq!(
+            config.output_method_for("google-chrome"),
+            OutputMethod::Smooth
+        );
+        assert_eq!(
+            config.output_method_for("Google-Chrome"),
+            OutputMethod::Smooth
+        );
+        assert_eq!(
+            config.output_method_for("GOOGLE-CHROME"),
+            OutputMethod::Smooth
+        );
+        // Near misses must NOT match (exact, no substring).
+        assert_eq!(
+            config.output_method_for("google-chrome-dev"),
+            OutputMethod::Default
+        );
+        assert_eq!(
+            config.output_method_for("chrome"),
+            OutputMethod::Default
+        );
+        assert_eq!(
+            config.output_method_for("kitty"),
+            OutputMethod::Default
+        );
+        // Empty app class → default.
+        assert_eq!(config.output_method_for(""), OutputMethod::Default);
+        assert_eq!(config.output_method_for("   "), OutputMethod::Default);
     }
 }

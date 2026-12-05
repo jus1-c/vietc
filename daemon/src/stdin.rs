@@ -5,7 +5,7 @@ use std::thread;
 use crate::daemon::Daemon;
 use crate::device::open_keyboard_devices;
 use crate::display;
-use crate::inject::{create_injector, execute_commands};
+use crate::inject::{apply_output_method, create_injector, execute_commands};
 use crate::log::log_info;
 use crate::signal::SIGNAL_EXIT;
 
@@ -102,7 +102,13 @@ pub fn run_stdin_mode(
             Ok(_) => {
                 let ch = buffer[0] as char;
                 let commands = daemon.process_key(ch);
-                execute_commands(&*injector, &commands);
+                if !commands.is_empty() {
+                    // Resolve the output method once per replacement from the app
+                    // captured before injecting, then execute.
+                    let active_window_class = shared_window_class.lock().unwrap().clone();
+                    apply_output_method(&*injector, &daemon.config, &active_window_class);
+                    execute_commands(&*injector, &commands);
+                }
             }
             Err(e) => {
                 log_info(&format!("[vietc] Read error: {}", e));

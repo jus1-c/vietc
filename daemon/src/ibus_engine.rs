@@ -28,6 +28,7 @@ use dbus::{Message, MessageType, Path, Signature};
 
 use vietc_engine::{Engine, EngineEvent, InputMethod};
 
+use crate::config::{next_mode, Mode};
 use crate::im_plan::is_flush_char;
 
 const IBUS_BUS_NAME: &str = "org.freedesktop.IBus";
@@ -192,6 +193,7 @@ struct IBusState {
     contexts: Mutex<HashMap<String, EngineContext>>,
     counter: Mutex<u32>,
     method: Mutex<InputMethod>,
+    mode_cycle: Vec<Mode>,
     engine_enabled: Arc<AtomicBool>,
     auto_restore: bool,
     deduplicate: bool,
@@ -492,6 +494,7 @@ fn send_set_global(conn: &Connection) {
 /// Run the vietc IBus engine. Blocks while the connection is alive.
 pub fn run_ibus_engine(
     method: InputMethod,
+    mode_cycle: Vec<Mode>,
     engine_enabled: Arc<AtomicBool>,
     auto_restore: bool,
     deduplicate: bool,
@@ -520,6 +523,7 @@ pub fn run_ibus_engine(
         contexts: Mutex::new(HashMap::new()),
         counter: Mutex::new(0),
         method: Mutex::new(method),
+        mode_cycle,
         engine_enabled,
         auto_restore,
         deduplicate,
@@ -881,7 +885,7 @@ fn handle_process_key_event(
         *state.ctrl_space_latched.lock().unwrap() = false;
     }
 
-    // Ctrl+Space cycles ENG -> VNI -> TELEX -> ENG.
+    // Ctrl+Space walks the configured mode cycle.
     let is_space = keyval == 32 || keyval == 0x20;
     let is_ctrl_space = is_space && (state_flags & CTRL) != 0 && (state_flags & (ALT | SUPER)) == 0;
 
@@ -900,12 +904,28 @@ fn handle_process_key_event(
         let is_enabled = state.engine_enabled.load(Ordering::SeqCst);
         let mut method_guard = state.method.lock().unwrap();
 
-        let (new_enabled, new_method, label) = if !is_enabled {
-            (true, InputMethod::Vni, "VNI")
-        } else if *method_guard == InputMethod::Vni {
-            (true, InputMethod::Telex, "TELEX")
+        let selected = if is_enabled {
+            match *method_guard {
+                InputMethod::Vni => Mode::Vni,
+                InputMethod::Telex => Mode::Telex,
+            }
         } else {
-            (false, *method_guard, "ENG")
+            Mode::En
+        };
+        let next = next_mode(selected, &state.mode_cycle);
+        let new_enabled = next != Mode::En;
+        let new_method = if next == Mode::En {
+            *method_guard
+        } else {
+            match next {
+                Mode::Vni => InputMethod::Vni,
+                _ => InputMethod::Telex,
+            }
+        };
+        let label = match next {
+            Mode::En => "ENG",
+            Mode::Vni => "VNI",
+            Mode::Telex => "TELEX",
         };
 
         state.engine_enabled.store(new_enabled, Ordering::SeqCst);
