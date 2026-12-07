@@ -111,16 +111,26 @@ bypass_apps = [
     "minecraft",
     "factorio",
 ]
-# Programs whose whole process tree never sees the IME. Matched against the
-# focused window's executable name and its ancestors, so launchers cover the
-# games they start (wine/Proton or native) even when the game window has no
-# useful class. `lutris` covers every Lutris game, `steam` every Steam game,
-# `darling` the Darling LoL client. A single-game entry can be added by process
-# name.
+# Game runtimes that never see the IME. The check walks UP from the focused
+# window through the parent-process chain and matches each process's executable
+# name, argv[0], or a run directory in its command line. The walk stops at
+# `game_stop`, so the launcher's own window keeps the IME while the game it
+# started is bypassed.
+#   umu       -> every Lutris/umu game (BrownDust II.exe -> pv-adverb -> srt-bwrap -> umu-run)
+#   proton    -> every Proton game (including Steam)
+#   wine      -> native Wine games
+#   darling   -> the Darling LoL client
 game_apps = [
+    "umu",
+    "proton",
+    "wine",
+    "darling",
+]
+
+# Desktop launchers that end the walk. Their own windows keep the IME.
+game_stop = [
     "lutris",
     "steam",
-    "darling",
 ]
 terminal_input_method = "vni"
 

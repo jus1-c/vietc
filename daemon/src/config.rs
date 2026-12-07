@@ -290,6 +290,12 @@ pub struct AppStateConfig {
     #[serde(default = "default_game_apps")]
     pub game_apps: Vec<String>,
 
+    /// Desktop apps that end the game walk. A window belonging to these (or to
+    /// anything above them in the process tree) keeps the IME — so the Lutris
+    /// or Steam client window is never bypassed, even though it launches games.
+    #[serde(default = "default_game_stop")]
+    pub game_stop: Vec<String>,
+
     #[serde(default = "default_terminal_apps")]
     pub terminal_apps: Vec<String>,
 
@@ -314,6 +320,7 @@ impl Default for AppStateConfig {
             vietnamese_apps: default_vietnamese_apps(),
             bypass_apps: default_bypass_apps(),
             game_apps: default_game_apps(),
+            game_stop: default_game_stop(),
             terminal_apps: default_terminal_apps(),
             terminal_input_method: default_terminal_method(),
         }
@@ -418,7 +425,19 @@ fn default_bypass_apps() -> Vec<String> {
 /// `lutris` every Lutris game, `steam` every Steam game (the game runs as a
 /// child of the Steam client), `darling` the Darling LoL client.
 fn default_game_apps() -> Vec<String> {
-    vec!["lutris".into(), "steam".into(), "darling".into()]
+    vec![
+        "umu".into(),
+        "proton".into(),
+        "wine".into(),
+        "steamapps".into(),
+        "darling".into(),
+    ]
+}
+
+/// The desktop launchers. The walk up from a game stops here, so their own
+/// windows keep the IME; only the game runtime below them is bypassed.
+fn default_game_stop() -> Vec<String> {
+    vec!["lutris".into(), "steam".into()]
 }
 
 fn default_terminal_apps() -> Vec<String> {
@@ -832,8 +851,9 @@ terminal_input_method = "telex"
         let default: Config = toml::from_str("").expect("empty config");
         assert_eq!(
             default.app_state.game_apps,
-            vec!["lutris", "steam", "darling"]
+            vec!["umu", "proton", "wine", "steamapps", "darling"]
         );
+        assert_eq!(default.app_state.game_stop, vec!["lutris", "steam"]);
 
         let parsed: Config = toml::from_str(
             "[app_state]\ngame_apps = [\"lutris\", \"darling\", \"bottles\"]\n",

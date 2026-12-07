@@ -640,37 +640,196 @@ fn get_proc_window_class() -> Option<String> {
         .map(|s| s.to_lowercase())
 }
 
-/// Whether `pid`, or any of its ancestors, runs a program whose executable
-/// name contains one of `patterns`. Walking up covers launchers (Lutris starts
-/// the game as a child) and wrappers (wine, Proton, Gamescope).
-fn process_tree_matches(pid: u32, patterns: &[String]) -> bool {
+/// One process in the walk up the tree.
+struct ProcInfo {
+    name: String,
+    cmdline: String,
+    ppid: u32,
+}
+
+fn read_proc(pid: u32) -> Option<ProcInfo> {
+    let status = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    // `/proc/<pid>/status` separates the key from the value with a tab.
+    let name = status
+        .lines()
+        .find_map(|line| line.strip_prefix("Name:"))
+        .map(|name| name.trim().to_lowercase())
+        .unwrap_or_default();
+    let ppid = status.lines().find_map(|line| {
+        line.strip_prefix("PPid:")
+            .and_then(|v| v.trim().parse::<u32>().ok())
+    })?;
+    let cmdline = fs::read_to_string(format!("/proc/{pid}/cmdline"))
+        .unwrap_or_default()
+        .replace('\0', " ")
+        .to_lowercase();
+    Some(ProcInfo { name, cmdline, ppid })
+}
+
+/// Match a configured name against one process.
+///
+/// Only the kernel's executable name and the program of `argv[0]` are checked.
+/// A path that merely appears in the argument list must not count: the Lutris
+/// client's window itself runs from `/usr/bin/lutris`, so matching arguments
+/// would bypass the client and everything above it.
+fn proc_matches(info: &ProcInfo, patterns: &[String]) -> bool {
+    let argv0 = info
+        .cmdline
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .rsplit('/')
+        .next()
+        .unwrap_or_default();
+    patterns.iter().any(|pattern| {
+        !pattern.is_empty()
+            && (info.name.contains(pattern.as_str()) || argv0.contains(pattern.as_str()))
+    })
+}
+
+/// The ancestor walk that decides whether a window is a game.
+///
+/// Reality check from a live Lutris/umu title (`BrownDust II.exe`):
+///
+/// ```text
+/// BrownDust II.exe (own session)  ── ppid ──> pv-adverb
+/// umu.exe (sibling, old session)  ── ppid ──> pv-adverb
+///                                              └─ srt-bwrap ─> umu-run ─> lutris-wrapper
+/// ```
+///
+/// The game calls `setsid`, so it shares no session or process group with the
+/// container, and `umu.exe` is a sibling rather than an ancestor. Session and
+/// group are therefore useless here; only the `ppid` chain links the game to
+/// `srt-bwrap` and the `umu-run` launcher.
+#[derive(Debug)]
+struct GameUnit {
+    /// The matched runtime names, for logging and tests.
+    runtimes: Vec<String>,
+}
+
+/// Is this process one of the configured game runtimes?
+///
+/// A runtime whose own program is an interpreter (`python3 …/umu/umu-run`) is
+/// recognised by its run directory, which is the only stable marker it has.
+fn runtime_of(info: &ProcInfo, patterns: &[String]) -> Option<String> {
+    for pattern in patterns {
+        if pattern.is_empty() {
+            continue;
+        }
+        if info.name.contains(pattern.as_str()) {
+            return Some(pattern.clone());
+        }
+        let run_dir = format!("/{pattern}/");
+        if info
+            .cmdline
+            .split_whitespace()
+            .any(|token| token.starts_with('/') && token.contains(&run_dir))
+        {
+            return Some(pattern.clone());
+        }
+    }
+    None
+}
+
+/// Collect the game runtimes on the `ppid` chain above `pid`.
+///
+/// The walk stops at `stop`: the Lutris and Steam clients also contain their
+/// names in the command line, so without a stop the client's own window would
+/// be bypassed.
+fn game_unit_for(pid: u32, patterns: &[String], stop: &[String]) -> Option<GameUnit> {
+    let mut runtimes: Vec<String> = Vec::new();
+    let mut current = pid;
+    for _ in 0..24 {
+        let Some(info) = read_proc(current) else { break };
+        if stop
+            .iter()
+            .any(|p| !p.is_empty() && proc_matches(&info, std::slice::from_ref(p)))
+        {
+            break;
+        }
+        if let Some(runtime) = runtime_of(&info, patterns) {
+            if !runtimes.contains(&runtime) {
+                runtimes.push(runtime);
+            }
+        }
+        if info.ppid <= 1 || info.ppid == current {
+            break;
+        }
+        current = info.ppid;
+    }
+    Some(GameUnit { runtimes })
+}
+
+/// First PID whose command line contains `needle` (tests only).
+#[cfg(test)]
+fn find_pid_by_cmdline(needle: &str) -> Option<u32> {
+    for entry in fs::read_dir("/proc").ok()? {
+        let Ok(entry) = entry else { continue };
+        let Some(pid) = entry.file_name().to_string_lossy().parse::<u32>().ok() else {
+            continue;
+        };
+        if let Ok(cmdline) = fs::read_to_string(format!("/proc/{pid}/cmdline")) {
+            if cmdline.replace('\0', " ").contains(needle) {
+                return Some(pid);
+            }
+        }
+    }
+    None
+}
+
+/// First PID whose executable name is one of `names` (tests only).
+#[cfg(test)]
+fn find_pid_by_name(names: &[&str]) -> Option<u32> {
+    for entry in fs::read_dir("/proc").ok()? {
+        let Ok(entry) = entry else { continue };
+        let Some(pid) = entry.file_name().to_string_lossy().parse::<u32>().ok() else {
+            continue;
+        };
+        let Some(info) = read_proc(pid) else { continue };
+        if names.iter().any(|name| info.name == *name) {
+            return Some(pid);
+        }
+    }
+    None
+}
+
+/// Whether the walk up from `pid` reaches a program in `patterns`.
+///
+/// `patterns` name the game runtime (`umu`, `proton`, `wine`, `umu.exe`). The
+/// walk stops before the first process in `stop` (the desktop launchers):
+/// everything from Lutris/Steam upward is normal desktop and must keep the IME,
+/// so a window belonging to the launcher itself is never bypassed.
+fn process_tree_matches(pid: u32, patterns: &[String], stop: &[String]) -> bool {
     let mut current = pid;
     // A bounded walk: the tree can be deep but is never a cycle.
-    for _ in 0..16 {
-        let Ok(status) = fs::read_to_string(format!("/proc/{current}/status")) else {
+    for _ in 0..24 {
+        let Some(info) = read_proc(current) else {
             return false;
         };
-        // `/proc/<pid>/status` separates the key from the value with a tab.
-        let exe = status
-            .lines()
-            .find_map(|line| line.strip_prefix("Name:"))
-            .map(|name| name.trim().to_lowercase())
-            .unwrap_or_default();
-        if patterns.iter().any(|pattern| exe.contains(pattern.as_str())) {
+        if patterns.iter().any(|p| !p.is_empty()) && proc_matches(&info, patterns) {
             return true;
         }
-        let Some(ppid) = status.lines().find_map(|line| {
-            line.strip_prefix("PPid:")
-                .and_then(|v| v.trim().parse::<u32>().ok())
-        }) else {
-            return false;
-        };
-        if ppid <= 1 || ppid == current {
+        if stop.iter().any(|p| !p.is_empty()) && proc_matches(&info, stop) {
             return false;
         }
-        current = ppid;
+        if info.ppid <= 1 || info.ppid == current {
+            return false;
+        }
+        current = info.ppid;
     }
     false
+}
+
+/// The final decision: the focused window belongs to a game when the `ppid`
+/// chain above it reaches a configured runtime before a desktop launcher.
+fn focused_pid_is_game(pid: u32, game_apps: &[String], game_stop: &[String]) -> bool {
+    if game_apps.iter().all(|p| p.is_empty()) {
+        return false;
+    }
+    match game_unit_for(pid, game_apps, game_stop) {
+        Some(unit) => !unit.runtimes.is_empty(),
+        None => false,
+    }
 }
 
 /// Manages per-app IME state
@@ -687,6 +846,9 @@ pub struct AppStateManager {
     bypass_apps: Vec<String>,
     /// Launcher/process names that disable the IME for their whole tree
     game_apps: Vec<String>,
+    /// Desktop apps that end the game walk: everything from these upward keeps
+    /// the IME, so the launcher's own window is never bypassed.
+    game_stop: Vec<String>,
     /// Whether the focused process tree matches `game_apps`. Cached because the
     /// PID lookup spawns a helper (`hyprctl`/`gdbus`) and the bypass check runs
     /// on every keystroke; it is refreshed when the focused app changes.
@@ -721,6 +883,7 @@ impl AppStateManager {
         vietnamese_apps: Vec<String>,
         bypass_apps: Vec<String>,
         game_apps: Vec<String>,
+        game_stop: Vec<String>,
         terminal_apps: Vec<String>,
         terminal_input_method: String,
         mode_cycle: Vec<Mode>,
@@ -741,6 +904,7 @@ impl AppStateManager {
             vietnamese_apps: vietnamese_apps.iter().map(|s| s.to_lowercase()).collect(),
             bypass_apps: bypass_apps.iter().map(|s| s.to_lowercase()).collect(),
             game_apps: game_apps.iter().map(|s| s.to_lowercase()).collect(),
+            game_stop: game_stop.iter().map(|s| s.to_lowercase()).collect(),
             game_bypass: false,
             terminal_apps: terminal_apps.iter().map(|s| s.to_lowercase()).collect(),
             terminal_input_method,
@@ -994,6 +1158,7 @@ impl AppStateManager {
         vietnamese_apps: Vec<String>,
         bypass_apps: Vec<String>,
         game_apps: Vec<String>,
+        game_stop: Vec<String>,
         terminal_apps: Vec<String>,
         terminal_input_method: String,
         mode_cycle: Vec<Mode>,
@@ -1002,6 +1167,7 @@ impl AppStateManager {
         self.vietnamese_apps = vietnamese_apps.iter().map(|s| s.to_lowercase()).collect();
         self.bypass_apps = bypass_apps.iter().map(|s| s.to_lowercase()).collect();
         self.game_apps = game_apps.iter().map(|s| s.to_lowercase()).collect();
+        self.game_stop = game_stop.iter().map(|s| s.to_lowercase()).collect();
         self.terminal_apps = terminal_apps.iter().map(|s| s.to_lowercase()).collect();
         self.terminal_input_method = terminal_input_method;
         self.mode_cycle = mode_cycle;
@@ -1039,10 +1205,17 @@ impl AppStateManager {
             false
         } else {
             match get_active_window_pid() {
-                Some(pid) => process_tree_matches(pid, &self.game_apps),
+                Some(pid) => focused_pid_is_game(pid, &self.game_apps, &self.game_stop),
                 None => false,
             }
         };
+    }
+
+    /// Recompute the game decision with the focused PID supplied (tests, and
+    /// callers that already resolved the window).
+    pub fn refresh_game_bypass_with_pid(&mut self, pid: u32) {
+        self.game_bypass = !self.game_apps.is_empty()
+            && focused_pid_is_game(pid, &self.game_apps, &self.game_stop);
     }
 
     /// The same decision with the focused PID supplied, so it can be tested
@@ -1057,7 +1230,7 @@ impl AppStateManager {
             return false;
         }
         match focused_pid {
-            Some(pid) => process_tree_matches(pid, &self.game_apps),
+            Some(pid) => focused_pid_is_game(pid, &self.game_apps, &self.game_stop),
             None => false,
         }
     }
@@ -1206,6 +1379,7 @@ mod tests {
             vec![],
             vec![],
             vec![],
+            vec![],
             vec!["kitty".into()],
             "vni".into(),
             cycle,
@@ -1220,6 +1394,7 @@ mod tests {
             vec![],
             vec![],
             game_apps,
+            vec!["lutris".into(), "steam".into()],
             vec![],
             "vni".into(),
             default_mode_cycle(),
@@ -1240,8 +1415,10 @@ mod tests {
             .lines()
             .find_map(|line| line.strip_prefix("Name:").map(|n| n.trim().to_lowercase()))
             .expect("own name");
-        assert!(process_tree_matches(pid, &[me]));
-        assert!(!process_tree_matches(pid, &["definitely-not-a-real-process".into()]));
+        assert!(process_tree_matches(pid, &[me], &[]));
+        assert!(!process_tree_matches(pid, &["definitely-not-a-real-process".into()], &[]));
+        // A name that only appears in a shell argument must not match.
+        assert!(!process_tree_matches(pid, &["was-in-my-argv".into()], &[]));
     }
 
     #[test]
@@ -1298,7 +1475,7 @@ mod tests {
             .expect("own ppid");
 
         // Depth 0: the game binary itself.
-        assert!(process_tree_matches(pid, &[me.clone()]));
+        assert!(process_tree_matches(pid, &[me.clone()], &[]));
         // Depth 1+: an ancestor (whatever the test runner happens to be).
         if ppid > 1 {
             if let Ok(parent) = fs::read_to_string(format!("/proc/{ppid}/status")) {
@@ -1307,7 +1484,7 @@ mod tests {
                 {
                     if !parent_name.is_empty() && parent_name != me {
                         assert!(
-                            process_tree_matches(pid, &[parent_name.clone()]),
+                            process_tree_matches(pid, &[parent_name.clone()], &[]),
                             "ancestor {parent_name:?} should match"
                         );
                     }
@@ -1333,11 +1510,67 @@ mod tests {
     }
 
     #[test]
+    fn a_real_lutris_game_is_recognised_through_umu() {
+        // Live check against this machine. Every case is optional: it skips
+        // silently when the process is not running.
+        let game_apps = vec![
+            "umu".to_string(),
+            "proton".to_string(),
+            "wine".to_string(),
+            "steamapps".to_string(),
+            "darling".to_string(),
+        ];
+        let game_stop = vec!["lutris".to_string(), "steam".to_string()];
+        let mut checked = 0;
+
+        // The real game process: BrownDust II.exe -> pv-adverb -> srt-bwrap ->
+        // umu-run. `umu.exe` is a sibling, NOT an ancestor, so this case is the
+        // one that matters.
+        if let Some(pid) = find_pid_by_name(&["browndust ii.ex", "browndust2.ex"]) {
+            let unit = game_unit_for(pid, &game_apps, &game_stop)
+                .expect("game pid should resolve");
+            assert!(
+                unit.runtimes.iter().any(|r| r == "umu"),
+                "game pid {pid} should reach umu-run, got {:?}",
+                unit.runtimes
+            );
+            assert!(
+                focused_pid_is_game(pid, &game_apps, &game_stop),
+                "game pid {pid} must be bypassed"
+            );
+            checked += 1;
+            eprintln!("checked game pid {pid}: {:?}", unit.runtimes);
+        }
+
+        // The Lutris client window must keep the IME (the walk stops at
+        // `lutris`, even though umu-run is a descendant of it).
+        if let Some(pid) = find_pid_by_cmdline("/usr/bin/lutris") {
+            assert!(
+                !focused_pid_is_game(pid, &game_apps, &game_stop),
+                "the Lutris client (pid {pid}) must keep the IME"
+            );
+            checked += 1;
+            eprintln!("checked lutris client pid {pid}");
+        }
+
+        // The Steam client window must keep the IME too.
+        if let Some(pid) = find_pid_by_name(&["steam"]) {
+            assert!(
+                !focused_pid_is_game(pid, &game_apps, &game_stop),
+                "the Steam client (pid {pid}) must keep the IME"
+            );
+            checked += 1;
+        }
+        eprintln!("live game-tree checks run: {checked}");
+    }
+
+    #[test]
     fn window_class_bypass_still_works() {
         let mut m = AppStateManager::new(
             vec![],
             vec![],
             vec!["steam".into()],
+            vec![],
             vec![],
             vec![],
             "vni".into(),
