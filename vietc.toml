@@ -112,22 +112,22 @@ bypass_apps = [
     "factorio",
 ]
 # Game runtimes that never see the IME. The check walks UP from the focused
-# window through the parent-process chain and matches each process's executable
-# name, argv[0], or a run directory in its command line. The walk stops at
-# `game_stop`, so the launcher's own window keeps the IME while the game it
-# started is bypassed.
-#   umu       -> every Lutris/umu game (BrownDust II.exe -> pv-adverb -> srt-bwrap -> umu-run)
-#   proton    -> every Proton game (including Steam)
-#   wine      -> native Wine games
-#   darling   -> the Darling LoL client
+# window through the parent-process chain and matches each process.
+#   srt-bwrap -> the Steam Linux Runtime container every Steam and Lutris/umu
+#                game runs inside (steamrt64 for Steam, steamrt4 for umu).
+#                This is the reliable marker: the game always sits under it.
+#   umu/proton/wine -> fallbacks for a title started without that container.
+# The walk stops at `game_stop`, and at the Steam client container, so the
+# Lutris/Steam windows themselves keep the IME.
 game_apps = [
+    "srt-bwrap",
     "umu",
     "proton",
     "wine",
     "darling",
 ]
 
-# Desktop launchers that end the walk. Their own windows keep the IME.
+# Desktop clients that end the walk. Their own windows keep the IME.
 game_stop = [
     "lutris",
     "steam",

@@ -149,7 +149,7 @@ deduplicate_keys = false        # Let engine handle consecutive letters (aa, ee,
 # Skip by process, for games started by a launcher (Lutris, Darling): matched
 # against the focused program and its ancestors, so a wine/Proton game under
 # Lutris is covered even when its window class does not name the launcher.
-# game_apps = ["umu", "proton", "wine", "darling"]
+# game_apps = ["srt-bwrap", "umu", "proton", "wine", "darling"]
 # game_stop = ["lutris", "steam"]
 
 # Per-app output-method overrides. Use `smooth` where a Chromium input

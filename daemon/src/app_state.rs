@@ -707,11 +707,22 @@ struct GameUnit {
     runtimes: Vec<String>,
 }
 
+/// The container marker shared by every Steam and Lutris/umu game. Both
+/// launch through Steam Linux Runtime, whose outer process is `srt-bwrap`
+/// (`…/steamrt64/…/srt-bwrap` for Steam, `…/umu/steamrt4/…/srt-bwrap` for
+/// Lutris/umu), and the game always sits under it.
+const GAME_CONTAINER: &str = "srt-bwrap";
+
 /// Is this process one of the configured game runtimes?
 ///
-/// A runtime whose own program is an interpreter (`python3 …/umu/umu-run`) is
-/// recognised by its run directory, which is the only stable marker it has.
+/// `srt-bwrap` is the primary marker. The configured names are a fallback for
+/// a title run without the Steam runtime: a runtime whose own program is an
+/// interpreter (`python3 …/umu/umu-run`) is recognised by its run directory,
+/// which is the only stable marker it has.
 fn runtime_of(info: &ProcInfo, patterns: &[String]) -> Option<String> {
+    if info.name.contains(GAME_CONTAINER) {
+        return Some(GAME_CONTAINER.to_string());
+    }
     for pattern in patterns {
         if pattern.is_empty() {
             continue;
@@ -731,6 +742,20 @@ fn runtime_of(info: &ProcInfo, patterns: &[String]) -> Option<String> {
     None
 }
 
+/// Is this process the desktop client (Steam itself) rather than a game? The
+/// Steam client runs inside its own `srt-bwrap` (`steam -srt-logger-opened`),
+/// so the container alone cannot distinguish the client from a game; the
+/// `srt-client-cont` layer above the container is what marks the client.
+fn is_desktop_client(info: &ProcInfo, stop: &[String]) -> bool {
+    if stop
+        .iter()
+        .any(|p| !p.is_empty() && proc_matches(info, std::slice::from_ref(p)))
+    {
+        return true;
+    }
+    info.name.contains("srt-client-cont")
+}
+
 /// Collect the game runtimes on the `ppid` chain above `pid`.
 ///
 /// The walk stops at `stop`: the Lutris and Steam clients also contain their
@@ -741,10 +766,7 @@ fn game_unit_for(pid: u32, patterns: &[String], stop: &[String]) -> Option<GameU
     let mut current = pid;
     for _ in 0..24 {
         let Some(info) = read_proc(current) else { break };
-        if stop
-            .iter()
-            .any(|p| !p.is_empty() && proc_matches(&info, std::slice::from_ref(p)))
-        {
+        if is_desktop_client(&info, stop) {
             break;
         }
         if let Some(runtime) = runtime_of(&info, patterns) {
@@ -1514,10 +1536,10 @@ mod tests {
         // Live check against this machine. Every case is optional: it skips
         // silently when the process is not running.
         let game_apps = vec![
+            "srt-bwrap".to_string(),
             "umu".to_string(),
             "proton".to_string(),
             "wine".to_string(),
-            "steamapps".to_string(),
             "darling".to_string(),
         ];
         let game_stop = vec!["lutris".to_string(), "steam".to_string()];
@@ -1529,9 +1551,11 @@ mod tests {
         if let Some(pid) = find_pid_by_name(&["browndust ii.ex", "browndust2.ex"]) {
             let unit = game_unit_for(pid, &game_apps, &game_stop)
                 .expect("game pid should resolve");
+            // `srt-bwrap` is the container marker; `umu` may also be found
+            // further up (umu-run), but the container alone is enough.
             assert!(
-                unit.runtimes.iter().any(|r| r == "umu"),
-                "game pid {pid} should reach umu-run, got {:?}",
+                unit.runtimes.iter().any(|r| r == "srt-bwrap" || r == "umu"),
+                "game pid {pid} should reach the container, got {:?}",
                 unit.runtimes
             );
             assert!(
@@ -1551,6 +1575,18 @@ mod tests {
             );
             checked += 1;
             eprintln!("checked lutris client pid {pid}");
+        }
+
+        // The Steam client wraps *itself* in `srt-bwrap`, so the container
+        // marker alone would bypass the client window. `srt-client-cont` above
+        // it is where the walk must stop.
+        if let Some(pid) = find_pid_by_name(&["srt-client-cont"]) {
+            assert!(
+                !focused_pid_is_game(pid, &game_apps, &game_stop),
+                "the Steam client container (pid {pid}) must keep the IME"
+            );
+            checked += 1;
+            eprintln!("checked steam client container pid {pid}");
         }
 
         // The Steam client window must keep the IME too.

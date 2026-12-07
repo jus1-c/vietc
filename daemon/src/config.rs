@@ -426,10 +426,10 @@ fn default_bypass_apps() -> Vec<String> {
 /// child of the Steam client), `darling` the Darling LoL client.
 fn default_game_apps() -> Vec<String> {
     vec![
+        "srt-bwrap".into(),
         "umu".into(),
         "proton".into(),
         "wine".into(),
-        "steamapps".into(),
         "darling".into(),
     ]
 }
@@ -851,7 +851,7 @@ terminal_input_method = "telex"
         let default: Config = toml::from_str("").expect("empty config");
         assert_eq!(
             default.app_state.game_apps,
-            vec!["umu", "proton", "wine", "steamapps", "darling"]
+            vec!["srt-bwrap", "umu", "proton", "wine", "darling"]
         );
         assert_eq!(default.app_state.game_stop, vec!["lutris", "steam"]);
 
