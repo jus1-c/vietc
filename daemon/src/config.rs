@@ -413,11 +413,12 @@ fn default_bypass_apps() -> Vec<String> {
     ]
 }
 
-/// Launchers whose games must never see the IME. `lutris` is matched against
-/// the process tree, so it covers wine/Proton titles that a window-class rule
-/// would miss; `darling` covers the Darling LoL client.
+/// Launchers whose games must never see the IME. Matched against the process
+/// tree, so they cover wine/Proton titles that a window-class rule would miss:
+/// `lutris` every Lutris game, `steam` every Steam game (the game runs as a
+/// child of the Steam client), `darling` the Darling LoL client.
 fn default_game_apps() -> Vec<String> {
-    vec!["lutris".into(), "darling".into()]
+    vec!["lutris".into(), "steam".into(), "darling".into()]
 }
 
 fn default_terminal_apps() -> Vec<String> {
@@ -829,7 +830,10 @@ terminal_input_method = "telex"
     #[test]
     fn game_apps_default_and_parsing() {
         let default: Config = toml::from_str("").expect("empty config");
-        assert_eq!(default.app_state.game_apps, vec!["lutris", "darling"]);
+        assert_eq!(
+            default.app_state.game_apps,
+            vec!["lutris", "steam", "darling"]
+        );
 
         let parsed: Config = toml::from_str(
             "[app_state]\ngame_apps = [\"lutris\", \"darling\", \"bottles\"]\n",

@@ -687,6 +687,10 @@ pub struct AppStateManager {
     bypass_apps: Vec<String>,
     /// Launcher/process names that disable the IME for their whole tree
     game_apps: Vec<String>,
+    /// Whether the focused process tree matches `game_apps`. Cached because the
+    /// PID lookup spawns a helper (`hyprctl`/`gdbus`) and the bypass check runs
+    /// on every keystroke; it is refreshed when the focused app changes.
+    game_bypass: bool,
     /// Terminal emulator class names (force VNI mode)
     terminal_apps: Vec<String>,
     /// Input method forced in terminals
@@ -737,6 +741,7 @@ impl AppStateManager {
             vietnamese_apps: vietnamese_apps.iter().map(|s| s.to_lowercase()).collect(),
             bypass_apps: bypass_apps.iter().map(|s| s.to_lowercase()).collect(),
             game_apps: game_apps.iter().map(|s| s.to_lowercase()).collect(),
+            game_bypass: false,
             terminal_apps: terminal_apps.iter().map(|s| s.to_lowercase()).collect(),
             terminal_input_method,
             mode_cycle,
@@ -917,6 +922,7 @@ impl AppStateManager {
         if new_class == self.current_app {
             return None; // No change
         }
+        self.refresh_game_bypass();
 
         let old_app = self.current_app.clone();
         let old_is_terminal = self.is_terminal_app();
@@ -1000,6 +1006,7 @@ impl AppStateManager {
         self.terminal_input_method = terminal_input_method;
         self.mode_cycle = mode_cycle;
         self.update_effective_method();
+        self.refresh_game_bypass();
         eprintln!(
             "[vietc] App lists updated: {} English, {} Vietnamese, {} Bypass, {} Terminal",
             self.english_apps.len(),
@@ -1017,7 +1024,25 @@ impl AppStateManager {
     /// because a game launched by Lutris runs in a child process (wine/Proton
     /// or native) whose window class says nothing about the launcher.
     pub fn is_current_app_bypassed(&self) -> bool {
-        self.is_app_bypassed(get_active_window_pid())
+        for pattern in &self.bypass_apps {
+            if self.current_app.contains(pattern.as_str()) {
+                return true;
+            }
+        }
+        self.game_bypass
+    }
+
+    /// Recompute the process-tree part of the bypass decision. Called when the
+    /// focused app changes, not per keystroke.
+    fn refresh_game_bypass(&mut self) {
+        self.game_bypass = if self.game_apps.is_empty() {
+            false
+        } else {
+            match get_active_window_pid() {
+                Some(pid) => process_tree_matches(pid, &self.game_apps),
+                None => false,
+            }
+        };
     }
 
     /// The same decision with the focused PID supplied, so it can be tested
@@ -1035,6 +1060,11 @@ impl AppStateManager {
             Some(pid) => process_tree_matches(pid, &self.game_apps),
             None => false,
         }
+    }
+
+    /// Force the cached process-tree result, for tests about the cache.
+    fn set_game_bypass_for_test(&mut self, value: bool) {
+        self.game_bypass = value;
     }
 
     /// Save overrides to config file
@@ -1284,6 +1314,22 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_per_keystroke_check_uses_the_cache() {
+        // `is_current_app_bypassed` runs on every keystroke, so it must not
+        // query the compositor; it reads the cached flag instead.
+        let mut m = game_manager(vec!["lutris".into(), "darling".into()]);
+        m.update_with_app("some-game-window".into());
+        assert!(!m.is_current_app_bypassed(), "fresh manager starts off");
+        m.set_game_bypass_for_test(true);
+        assert!(
+            m.is_current_app_bypassed(),
+            "the cached result is what the hot path reads"
+        );
+        m.set_game_bypass_for_test(false);
+        assert!(!m.is_current_app_bypassed());
     }
 
     #[test]

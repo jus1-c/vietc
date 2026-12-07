@@ -114,10 +114,12 @@ bypass_apps = [
 # Programs whose whole process tree never sees the IME. Matched against the
 # focused window's executable name and its ancestors, so launchers cover the
 # games they start (wine/Proton or native) even when the game window has no
-# useful class. `lutris` covers every Lutris game; `darling` covers the
-# Darling LoL client. A single-game entry can be added by process name.
+# useful class. `lutris` covers every Lutris game, `steam` every Steam game,
+# `darling` the Darling LoL client. A single-game entry can be added by process
+# name.
 game_apps = [
     "lutris",
+    "steam",
     "darling",
 ]
 terminal_input_method = "vni"

@@ -143,7 +143,7 @@ deduplicate_keys = false        # Cho phép gõ chữ kép Telex (aa, ee, dd)
 # Bỏ qua theo tiến trình, dùng cho game do launcher sinh ra (Lutris, Darling):
 # khớp tên chương trình đang focus và các tiến trình cha, nên game chạy bằng
 # wine/Proton trong Lutris cũng được bỏ qua dù class cửa sổ không có tên launcher.
-# game_apps = ["lutris", "darling"]
+# game_apps = ["lutris", "steam", "darling"]
 
 # Ghi đè phương thức xuất theo từng ứng dụng. Dùng `smooth` khi một ô nhập
 # Chromium (thanh địa chỉ/omnibox) bị nhân đôi ký tự khi chèn tiếng Việt
