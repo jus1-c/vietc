@@ -143,6 +143,14 @@ start_enabled = true            # Enable Vietnamese on startup
 grab = true                     # Direct hardware evdev grab
 deduplicate_keys = false        # Let engine handle consecutive letters (aa, ee, dd)
 
+# Skip the IME entirely for some apps (matched against the window class):
+# [app_state]
+# bypass_apps = ["steam", "dota"]
+# Skip by process, for games started by a launcher (Lutris, Darling): matched
+# against the focused program and its ancestors, so a wine/Proton game under
+# Lutris is covered even when its window class does not name the launcher.
+# game_apps = ["lutris", "darling"]
+
 # Per-app output-method overrides. Use `smooth` where a Chromium input
 # (the omnibox/address bar) duplicates a character on Vietnamese replacement
 # (e.g. `aa` renders `aâ`): VietC commits an invisible anchor (U+202F) on the

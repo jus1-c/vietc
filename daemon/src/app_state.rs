@@ -640,6 +640,39 @@ fn get_proc_window_class() -> Option<String> {
         .map(|s| s.to_lowercase())
 }
 
+/// Whether `pid`, or any of its ancestors, runs a program whose executable
+/// name contains one of `patterns`. Walking up covers launchers (Lutris starts
+/// the game as a child) and wrappers (wine, Proton, Gamescope).
+fn process_tree_matches(pid: u32, patterns: &[String]) -> bool {
+    let mut current = pid;
+    // A bounded walk: the tree can be deep but is never a cycle.
+    for _ in 0..16 {
+        let Ok(status) = fs::read_to_string(format!("/proc/{current}/status")) else {
+            return false;
+        };
+        // `/proc/<pid>/status` separates the key from the value with a tab.
+        let exe = status
+            .lines()
+            .find_map(|line| line.strip_prefix("Name:"))
+            .map(|name| name.trim().to_lowercase())
+            .unwrap_or_default();
+        if patterns.iter().any(|pattern| exe.contains(pattern.as_str())) {
+            return true;
+        }
+        let Some(ppid) = status.lines().find_map(|line| {
+            line.strip_prefix("PPid:")
+                .and_then(|v| v.trim().parse::<u32>().ok())
+        }) else {
+            return false;
+        };
+        if ppid <= 1 || ppid == current {
+            return false;
+        }
+        current = ppid;
+    }
+    false
+}
+
 /// Manages per-app IME state
 pub struct AppStateManager {
     /// Current app class (lowercase)
@@ -652,6 +685,8 @@ pub struct AppStateManager {
     vietnamese_apps: Vec<String>,
     /// Bypass apps from config
     bypass_apps: Vec<String>,
+    /// Launcher/process names that disable the IME for their whole tree
+    game_apps: Vec<String>,
     /// Terminal emulator class names (force VNI mode)
     terminal_apps: Vec<String>,
     /// Input method forced in terminals
@@ -681,6 +716,7 @@ impl AppStateManager {
         english_apps: Vec<String>,
         vietnamese_apps: Vec<String>,
         bypass_apps: Vec<String>,
+        game_apps: Vec<String>,
         terminal_apps: Vec<String>,
         terminal_input_method: String,
         mode_cycle: Vec<Mode>,
@@ -700,6 +736,7 @@ impl AppStateManager {
             english_apps: english_apps.iter().map(|s| s.to_lowercase()).collect(),
             vietnamese_apps: vietnamese_apps.iter().map(|s| s.to_lowercase()).collect(),
             bypass_apps: bypass_apps.iter().map(|s| s.to_lowercase()).collect(),
+            game_apps: game_apps.iter().map(|s| s.to_lowercase()).collect(),
             terminal_apps: terminal_apps.iter().map(|s| s.to_lowercase()).collect(),
             terminal_input_method,
             mode_cycle,
@@ -950,6 +987,7 @@ impl AppStateManager {
         english_apps: Vec<String>,
         vietnamese_apps: Vec<String>,
         bypass_apps: Vec<String>,
+        game_apps: Vec<String>,
         terminal_apps: Vec<String>,
         terminal_input_method: String,
         mode_cycle: Vec<Mode>,
@@ -957,6 +995,7 @@ impl AppStateManager {
         self.english_apps = english_apps.iter().map(|s| s.to_lowercase()).collect();
         self.vietnamese_apps = vietnamese_apps.iter().map(|s| s.to_lowercase()).collect();
         self.bypass_apps = bypass_apps.iter().map(|s| s.to_lowercase()).collect();
+        self.game_apps = game_apps.iter().map(|s| s.to_lowercase()).collect();
         self.terminal_apps = terminal_apps.iter().map(|s| s.to_lowercase()).collect();
         self.terminal_input_method = terminal_input_method;
         self.mode_cycle = mode_cycle;
@@ -971,14 +1010,31 @@ impl AppStateManager {
         self
     }
 
-    /// Check if the currently active application should bypass the IME completely
+    /// Check if the currently active application should bypass the IME completely.
+    ///
+    /// `bypass_apps` are matched against the window class. `game_apps` are
+    /// matched against the focused window's executable name and its ancestors,
+    /// because a game launched by Lutris runs in a child process (wine/Proton
+    /// or native) whose window class says nothing about the launcher.
     pub fn is_current_app_bypassed(&self) -> bool {
+        self.is_app_bypassed(get_active_window_pid())
+    }
+
+    /// The same decision with the focused PID supplied, so it can be tested
+    /// without a live compositor.
+    fn is_app_bypassed(&self, focused_pid: Option<u32>) -> bool {
         for pattern in &self.bypass_apps {
             if self.current_app.contains(pattern.as_str()) {
                 return true;
             }
         }
-        false
+        if self.game_apps.is_empty() {
+            return false;
+        }
+        match focused_pid {
+            Some(pid) => process_tree_matches(pid, &self.game_apps),
+            None => false,
+        }
     }
 
     /// Save overrides to config file
@@ -1119,12 +1175,132 @@ mod tests {
             vec![],
             vec![],
             vec![],
+            vec![],
             vec!["kitty".into()],
             "vni".into(),
             cycle,
             "telex".into(),
             true,
         )
+    }
+
+    fn game_manager(game_apps: Vec<String>) -> AppStateManager {
+        AppStateManager::new(
+            vec![],
+            vec![],
+            vec![],
+            game_apps,
+            vec![],
+            "vni".into(),
+            default_mode_cycle(),
+            "telex".into(),
+            true,
+        )
+    }
+
+    #[test]
+    fn process_tree_matches_a_launcher_through_its_child() {
+        // The focused process is this test binary; its ancestors are the test
+        // runner, the shell and init. Matching our own name proves the walk
+        // looks at the focused process, and a name that cannot be there proves
+        // it does not match everything.
+        let pid = unsafe { libc::getpid() as u32 };
+        let me = fs::read_to_string(format!("/proc/{pid}/status"))
+            .expect("own /proc status")
+            .lines()
+            .find_map(|line| line.strip_prefix("Name:").map(|n| n.trim().to_lowercase()))
+            .expect("own name");
+        assert!(process_tree_matches(pid, &[me]));
+        assert!(!process_tree_matches(pid, &["definitely-not-a-real-process".into()]));
+    }
+
+    #[test]
+    fn game_apps_disable_the_ime_for_the_focused_process_tree() {
+        // A bypass list without the focused process leaves the IME on.
+        let mut m = game_manager(vec!["definitely-not-a-real-process".into()]);
+        m.update_with_app("some-game-window".into());
+        assert!(!m.is_current_app_bypassed());
+
+        // With the focused process in the list, the whole app is bypassed.
+        // The PID is supplied directly so the test does not need a compositor.
+        let pid = unsafe { libc::getpid() as u32 };
+        let me = fs::read_to_string(format!("/proc/{pid}/status"))
+            .expect("own /proc status")
+            .lines()
+            .find_map(|line| line.strip_prefix("Name:").map(|n| n.trim().to_lowercase()))
+            .expect("own name");
+        let mut m = game_manager(vec![me.clone()]);
+        m.update_with_app("some-game-window".into());
+        assert!(
+            m.is_app_bypassed(Some(pid)),
+            "process tree of this test should match {me:?}"
+        );
+
+        // A Lutris-launched game is a descendant of `lutris`, so a window with
+        // no useful class still bypasses once the launcher is in the list.
+        let mut m = game_manager(vec!["lutris".into(), "darling".into()]);
+        m.update_with_app("wine-game-window".into());
+        // Our own tree is not Lutris, so this must stay on.
+        assert!(!m.is_app_bypassed(Some(pid)));
+        // A missing PID (no compositor query) must not bypass anything.
+        assert!(!m.is_app_bypassed(None));
+    }
+
+    #[test]
+    #[test]
+    fn a_lutris_game_is_caught_through_the_launcher_ancestor() {
+        // Build a stand-in tree: the "game" pid is our own, and the launcher
+        // name would be an ancestor. Since we cannot create a real `lutris`
+        // parent, exercise the walk itself with the two links we do control:
+        // our own name matches at depth 0, and the parent name matches at depth 1.
+        let pid = unsafe { libc::getpid() as u32 };
+        let status = fs::read_to_string(format!("/proc/{pid}/status")).expect("own status");
+        let me = status
+            .lines()
+            .find_map(|line| line.strip_prefix("Name:").map(|n| n.trim().to_lowercase()))
+            .expect("own name");
+        let ppid = status
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix("PPid:")
+                    .and_then(|v| v.trim().parse::<u32>().ok())
+            })
+            .expect("own ppid");
+
+        // Depth 0: the game binary itself.
+        assert!(process_tree_matches(pid, &[me.clone()]));
+        // Depth 1+: an ancestor (whatever the test runner happens to be).
+        if ppid > 1 {
+            if let Ok(parent) = fs::read_to_string(format!("/proc/{ppid}/status")) {
+                if let Some(parent_name) =
+                    parent.lines().find_map(|l| l.strip_prefix("Name:").map(|n| n.trim().to_lowercase()))
+                {
+                    if !parent_name.is_empty() && parent_name != me {
+                        assert!(
+                            process_tree_matches(pid, &[parent_name.clone()]),
+                            "ancestor {parent_name:?} should match"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn window_class_bypass_still_works() {
+        let mut m = AppStateManager::new(
+            vec![],
+            vec![],
+            vec!["steam".into()],
+            vec![],
+            vec![],
+            "vni".into(),
+            default_mode_cycle(),
+            "telex".into(),
+            true,
+        );
+        m.update_with_app("steam".into());
+        assert!(m.is_current_app_bypassed());
     }
 
     #[test]

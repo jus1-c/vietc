@@ -282,6 +282,14 @@ pub struct AppStateConfig {
     #[serde(default = "default_bypass_apps")]
     pub bypass_apps: Vec<String>,
 
+    /// Programs whose process tree disables the IME entirely, matched against
+    /// the focused window's executable name and its ancestors. Games launched
+    /// by a launcher are covered even when their window has no useful class:
+    /// `lutris` catches every Lutris-launched game (wine/Proton or native) and
+    /// `darling` catches the Darling LoL client.
+    #[serde(default = "default_game_apps")]
+    pub game_apps: Vec<String>,
+
     #[serde(default = "default_terminal_apps")]
     pub terminal_apps: Vec<String>,
 
@@ -305,6 +313,7 @@ impl Default for AppStateConfig {
             english_apps: default_english_apps(),
             vietnamese_apps: default_vietnamese_apps(),
             bypass_apps: default_bypass_apps(),
+            game_apps: default_game_apps(),
             terminal_apps: default_terminal_apps(),
             terminal_input_method: default_terminal_method(),
         }
@@ -402,6 +411,13 @@ fn default_bypass_apps() -> Vec<String> {
         "minecraft".into(),
         "factorio".into(),
     ]
+}
+
+/// Launchers whose games must never see the IME. `lutris` is matched against
+/// the process tree, so it covers wine/Proton titles that a window-class rule
+/// would miss; `darling` covers the Darling LoL client.
+fn default_game_apps() -> Vec<String> {
+    vec!["lutris".into(), "darling".into()]
 }
 
 fn default_terminal_apps() -> Vec<String> {
@@ -808,6 +824,26 @@ terminal_input_method = "telex"
         let config = Config::default();
         assert!(config.app_state.english_apps.contains(&"code".to_string()));
         assert!(config.app_state.english_apps.contains(&"vim".to_string()));
+    }
+
+    #[test]
+    fn game_apps_default_and_parsing() {
+        let default: Config = toml::from_str("").expect("empty config");
+        assert_eq!(default.app_state.game_apps, vec!["lutris", "darling"]);
+
+        let parsed: Config = toml::from_str(
+            "[app_state]\ngame_apps = [\"lutris\", \"darling\", \"bottles\"]\n",
+        )
+        .expect("game_apps parses");
+        assert_eq!(
+            parsed.app_state.game_apps,
+            vec!["lutris", "darling", "bottles"]
+        );
+
+        // An empty list turns the process-tree bypass off without touching
+        // `bypass_apps`.
+        let empty: Config = toml::from_str("[app_state]\ngame_apps = []\n").expect("empty list");
+        assert!(empty.app_state.game_apps.is_empty());
     }
 
     #[test]
