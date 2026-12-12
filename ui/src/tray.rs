@@ -68,20 +68,14 @@ fn read_status(fallback: &str) -> String {
 
 
 fn ensure_icons() {
-    // Viet+ tray icons, redrawn in the UniKey keycap style: a rounded key in
-    // the mode colour, a light face, and the letter cut in the same colour.
+    // Bare accent glyphs, no plate behind them: the panel's own colour shows
+    // through, so one file works on a dark and a light tray. Colours are
+    // Catppuccin Macchiato (red #ed8796, blue #8aadf4) at 18% fill with a
+    // 5-unit stroke, which keeps the letters visible on either background.
     // Letters are paths, not <text>, so no font has to be present.
-    let svg_vn = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-  <rect x="2" y="2" width="124" height="124" rx="26" fill="#fc3b42"/>
-  <rect x="10" y="10" width="108" height="108" rx="19" fill="#ffffff"/>
-  <path d="M38 32h14l12 38 12-38h14L73 96H55z" fill="#fc3b42"/>
-</svg>"##;
+    let svg_vn = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><path d="M38 32h14l12 38 12-38h14L73 96H55z" fill="#ed8796" fill-opacity="0.18" stroke="#ed8796" stroke-width="5" stroke-linejoin="miter"/></svg>"##;
 
-    let svg_en = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-  <rect x="2" y="2" width="124" height="124" rx="26" fill="#6b6b6b"/>
-  <rect x="10" y="10" width="108" height="108" rx="19" fill="#ffffff"/>
-  <path d="M42 32h50v14H56v12h28v14H56v10h36v14H42z" fill="#6b6b6b"/>
-</svg>"##;
+    let svg_en = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><path d="M39 32h50v14H53v12h28v14H53v10h36v14H39z" fill="#8aadf4" fill-opacity="0.18" stroke="#8aadf4" stroke-width="5" stroke-linejoin="miter"/></svg>"##;
 
     if let Some(home) = dirs::home_dir() {
         let base = home.join(".local/share/icons");
