@@ -48,7 +48,7 @@ export default function Hero() {
           </motion.h1>
 
           <p className="text-slate-400 text-sm sm:text-base leading-relaxed max-w-lg">
-            VietC là bộ gõ tiếng Việt mã nguồn mở thế hệ mới cho Linux — <span className="text-emerald-400 font-semibold">Zero Underline</span> (gõ trực tiếp không gạch chân), chuyển đổi 3 chế độ <span className="text-slate-200 font-mono font-bold">ENG ➔ VNI ➔ TELEX</span> mượt mà bằng <span className="text-emerald-400 font-semibold">Ctrl + Shift</span>, tích hợp khay hệ thống động (<span className="text-slate-200">EN / VN / TLX</span>) chuẩn Wayland và X11.
+            VietC là bộ gõ tiếng Việt mã nguồn mở thế hệ mới cho Linux — <span className="text-emerald-400 font-semibold">Zero Underline</span> (gõ trực tiếp không gạch chân), chuyển đổi 3 chế độ <span className="text-slate-200 font-mono font-bold">ENG ➔ VNI ➔ TELEX</span> mượt mà bằng <span className="text-emerald-400 font-semibold">Ctrl + Shift</span>, tích hợp khay hệ thống động (<span className="text-slate-200">E / V</span>) chuẩn Wayland và X11.
           </p>
 
           {/* Quick Metrics */}
@@ -63,7 +63,7 @@ export default function Hero() {
             </div>
             <div className="p-3 rounded-xl bg-white/[0.02] border border-white/5 flex flex-col items-center">
               <span className="text-xs text-slate-500 font-mono">Khay hệ thống</span>
-              <span className="text-sm font-bold text-emerald-400 font-mono">EN · VN · TLX</span>
+              <span className="text-sm font-bold text-emerald-400 font-mono">E · V</span>
             </div>
           </div>
 

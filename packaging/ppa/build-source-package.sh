@@ -195,12 +195,10 @@ override_dh_auto_install:
 		install -Dm644 packaging/icons/vietc.svg debian/vietc/usr/share/icons/hicolor/$$size/apps/vietc.svg; \
 		install -Dm644 packaging/icons/vietc-en.svg debian/vietc/usr/share/icons/hicolor/$$size/apps/vietc-en.svg; \
 		install -Dm644 packaging/icons/vietc-vn.svg debian/vietc/usr/share/icons/hicolor/$$size/apps/vietc-vn.svg; \
-		install -Dm644 packaging/icons/vietc-tlx.svg debian/vietc/usr/share/icons/hicolor/$$size/apps/vietc-tlx.svg; \
 	done
 	install -Dm644 packaging/icons/vietc.svg debian/vietc/usr/share/icons/hicolor/scalable/apps/vietc.svg
 	install -Dm644 packaging/icons/vietc-en.svg debian/vietc/usr/share/icons/hicolor/scalable/apps/vietc-en.svg
 	install -Dm644 packaging/icons/vietc-vn.svg debian/vietc/usr/share/icons/hicolor/scalable/apps/vietc-vn.svg
-	install -Dm644 packaging/icons/vietc-tlx.svg debian/vietc/usr/share/icons/hicolor/scalable/apps/vietc-tlx.svg
 EOF
 chmod +x debian/rules
 

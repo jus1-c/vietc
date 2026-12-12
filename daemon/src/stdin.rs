@@ -45,11 +45,15 @@ pub fn run_stdin_mode(
 
             if let Ok(mut devices) = open_keyboard_devices() {
                 log_info(&format!("[vietc] Keyboard device(s) found: {}", devices.len()));
+                // No snapshot thread in this mode: pid 0 means the evdev loop
+                // resolves the focused process itself.
+                let shared_window_pid = Arc::new(Mutex::new(0u32));
                 return crate::evdev_loop::run_with_evdev(
                     &mut devices,
                     daemon,
                     shared_active_window,
                     shared_window_class,
+                    shared_window_pid,
                     config_changed,
                     status_changed,
                     _engine_enabled,

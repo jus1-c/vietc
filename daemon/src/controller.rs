@@ -60,7 +60,7 @@ pub fn run_controller(mut daemon: Daemon) -> Result<(), Box<dyn std::error::Erro
             Some(c) => {
                 if *c != last_class {
                     last_class = c.clone();
-                    daemon.app_state.update_with_app(c.clone());
+                    daemon.app_state.update_with_app(c.clone(), None);
                 }
                 let mut vn = daemon.app_state.get_default_state();
                 // Terminals: force English. Bamboo's no-underline (Surrounding

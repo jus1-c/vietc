@@ -22,7 +22,7 @@ export default function SetupGuide() {
         title: "Cài đặt VietC (một lệnh duy nhất)",
         description: "Script tự động phát hiện distro, cài đặt dependencies, biên dịch và cài đặt toàn bộ daemon, công cụ vietcctl và ứng dụng khay hệ thống vietc-tray.",
         command: `curl -fsSL https://raw.githubusercontent.com/vndangkhoa/vietc/main/install.sh | bash`,
-        notes: "Tự động: cài đặt wtype/Wayland direct injection, cấu hình biểu tượng khay EN/VN/TLX động, cấp quyền uinput rootless và tự khởi chạy khi đăng nhập."
+        notes: "Tự động: cài đặt wtype/Wayland direct injection, cấu hình biểu tượng khay E/V động, cấp quyền uinput rootless và tự khởi chạy khi đăng nhập."
       },
       {
         id: 2,
@@ -200,7 +200,7 @@ journalctl --user -f -u vietc.service  # nếu chạy qua service`,
           <div className="mt-4 flex flex-wrap justify-center gap-2 text-[11px] font-mono">
             <span className="px-2 py-1 rounded bg-emerald-500/10 border border-emerald-500/20 text-emerald-400">Zero Underline: Gõ trực tiếp</span>
             <span className="px-2 py-1 rounded bg-white/5 border border-white/10 text-slate-400">Phím tắt: Ctrl + Shift</span>
-            <span className="px-2 py-1 rounded bg-white/5 border border-white/10 text-slate-400">Tray icon: EN · VN · TLX</span>
+            <span className="px-2 py-1 rounded bg-white/5 border border-white/10 text-slate-400">Tray icon: E · V</span>
           </div>
         </div>
 

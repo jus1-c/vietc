@@ -290,12 +290,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let shared_active_window = Arc::new(Mutex::new(String::new()));
     let shared_window_class = Arc::new(Mutex::new(String::new()));
+    let shared_window_pid = Arc::new(Mutex::new(0u32));
     let config_changed = Arc::new(AtomicBool::new(false));
     let status_changed = Arc::new(AtomicBool::new(false));
 
     {
         let shared_active_window = shared_active_window.clone();
         let shared_window_class = shared_window_class.clone();
+        let shared_window_pid = shared_window_pid.clone();
         let config_changed = config_changed.clone();
         let config_path = config_path.clone();
         let status_changed = status_changed.clone();
@@ -320,18 +322,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .unwrap_or_else(|| std::path::PathBuf::from("/tmp/vietc-method"));
             let mut last_method = String::new();
             loop {
-                if let Some(id) = app_state::get_active_window_id() {
-                    let mut lock = shared_active_window.lock().unwrap();
-                    if *lock != id {
-                        log_info(&format!("[vietc] bg: window ID '{}' -> '{}'", *lock, id));
-                        *lock = id;
+                // One reading per poll: id, class and pid from the same
+                // compositor answer, so they can never describe different
+                // windows. A blank answer keeps the previous state.
+                if let Some(win) = app_state::focused_window() {
+                    {
+                        let mut lock = shared_active_window.lock().unwrap();
+                        if *lock != win.id {
+                            log_info(&format!("[vietc] bg: window ID '{}' -> '{}'", *lock, win.id));
+                            *lock = win.id.clone();
+                        }
                     }
-                }
-                if let Some(class) = app_state::get_focused_window_class() {
-                    let mut lock = shared_window_class.lock().unwrap();
-                    if *lock != class {
-                        *lock = class;
+                    {
+                        let mut lock = shared_window_class.lock().unwrap();
+                        if *lock != win.class {
+                            *lock = win.class.clone();
+                        }
                     }
+                    *shared_window_pid.lock().unwrap() = win.pid;
+                } else {
+                    // No answer at all: publish pid 0 so the event loop can age
+                    // out a game bypass instead of trusting a stale window.
+                    *shared_window_pid.lock().unwrap() = 0;
                 }
 
                 if let Ok(content) = std::fs::read_to_string(&status_path) {
@@ -397,6 +409,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 &mut daemon,
                 shared_active_window.clone(),
                 shared_window_class.clone(),
+                shared_window_pid.clone(),
                 config_changed.clone(),
                 status_changed.clone(),
                 engine_enabled.clone(),

@@ -77,6 +77,17 @@ pub fn is_modifier_held_shift(key_state: &evdev::AttributeSet<evdev::Key>) -> bo
     key_state.contains(evdev::Key::KEY_LEFTSHIFT) || key_state.contains(evdev::Key::KEY_RIGHTSHIFT)
 }
 
+/// Uppercase an ASCII letter the way the compositor would: Shift and CapsLock
+/// cancel each other out. Only ASCII letters are affected; Vietnamese letters
+/// no longer reach this point as raw keysyms.
+pub fn apply_case(ch: char, shift: bool, caps: bool) -> char {
+    if ch.is_ascii_alphabetic() && (shift ^ caps) {
+        ch.to_ascii_uppercase()
+    } else {
+        ch
+    }
+}
+
 pub fn is_caps_lock_on(device: &evdev::Device) -> bool {
     if let Ok(leds) = device.get_led_state() {
         leds.contains(evdev::LedType::LED_CAPSL)
@@ -459,5 +470,25 @@ mod tests {
         assert!(!is_toggle_key(evdev::Key::KEY_T, "space"));
         assert!(is_toggle_key(evdev::Key::KEY_LEFTSHIFT, "shift"));
         assert!(is_toggle_key(evdev::Key::KEY_RIGHTSHIFT, "shift"));
+    }
+
+    #[test]
+    fn case_follows_shift_and_caps_lock() {
+        // Plain typing stays lowercase.
+        assert_eq!(apply_case('a', false, false), 'a');
+        // Shift alone uppercases.
+        assert_eq!(apply_case('a', true, false), 'A');
+        // CapsLock alone uppercases.
+        assert_eq!(apply_case('a', false, true), 'A');
+        // Shift cancels CapsLock, as on any other keyboard.
+        assert_eq!(apply_case('a', true, true), 'a');
+        // Non-letters are untouched in every combination.
+        for &(shift, caps) in &[(false, false), (true, false), (false, true), (true, true)] {
+            assert_eq!(apply_case('1', shift, caps), '1');
+            assert_eq!(apply_case(' ', shift, caps), ' ');
+        }
+        // Already-uppercase input never double-converts.
+        assert_eq!(apply_case('A', true, false), 'A');
+        assert_eq!(apply_case('A', true, true), 'A');
     }
 }

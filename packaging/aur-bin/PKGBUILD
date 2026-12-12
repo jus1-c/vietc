@@ -47,13 +47,11 @@ package() {
     install -Dm644 icons/vietc.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/vietc.svg"
     install -Dm644 icons/vietc-en.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/vietc-en.svg"
     install -Dm644 icons/vietc-vn.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/vietc-vn.svg"
-    install -Dm644 icons/vietc-tlx.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/vietc-tlx.svg"
 
     for size in 32x32 48x48 64x64 128x128 256x256; do
         install -Dm644 icons/vietc.svg "$pkgdir/usr/share/icons/hicolor/$size/apps/vietc.svg"
         install -Dm644 icons/vietc-en.svg "$pkgdir/usr/share/icons/hicolor/$size/apps/vietc-en.svg"
         install -Dm644 icons/vietc-vn.svg "$pkgdir/usr/share/icons/hicolor/$size/apps/vietc-vn.svg"
-        install -Dm644 icons/vietc-tlx.svg "$pkgdir/usr/share/icons/hicolor/$size/apps/vietc-tlx.svg"
     done
 
     # License and Documentation

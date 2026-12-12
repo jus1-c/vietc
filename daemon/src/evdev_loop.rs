@@ -10,7 +10,7 @@ use crate::display;
 #[cfg(feature = "x11")]
 use crate::display::DisplayServer;
 use crate::event::{
-    is_caps_lock_on, is_flush_char, is_modifier_held_shift, is_modifier_key,
+    apply_case, is_caps_lock_on, is_flush_char, is_modifier_held_shift, is_modifier_key,
     is_modifier_pressed, is_navigation_key, is_repeatable_navigation_key,
     is_toggle_combination_state, is_toggle_key, is_vn_control_key, key_to_char,
     ModifierToggle,
@@ -30,6 +30,10 @@ const NAV_HOLD_REPEAT_DELAY: Duration = Duration::from_millis(400);
 const NAV_HOLD_REPEAT_INTERVAL: Duration = Duration::from_millis(65);
 const CROSS_INTERFACE_DEDUP_WINDOW: Duration = Duration::from_millis(50);
 const TOGGLE_DEBOUNCE_WINDOW: Duration = Duration::from_millis(180);
+/// How long a game bypass survives without any focused-window answer before it
+/// is dropped. Long enough to ride out a focus transition, short enough that a
+/// closed game never leaves the IME dead.
+const STALE_BYPASS_GRACE: Duration = Duration::from_millis(700);
 
 struct DeviceState {
     key_state: evdev::AttributeSet<evdev::Key>,
@@ -306,6 +310,7 @@ pub fn run_with_evdev(
     daemon: &mut Daemon,
     shared_active_window: Arc<Mutex<String>>,
     shared_window_class: Arc<Mutex<String>>,
+    shared_window_pid: Arc<Mutex<u32>>,
     config_changed: Arc<std::sync::atomic::AtomicBool>,
     status_changed: Arc<std::sync::atomic::AtomicBool>,
     _engine_enabled: Arc<std::sync::atomic::AtomicBool>,
@@ -394,6 +399,7 @@ pub fn run_with_evdev(
     let mut last_window_class = String::new();
     let mut password_check_counter: u32 = 0;
     let mut last_key_time = Instant::now();
+    let mut stale_bypass_since: Option<Instant> = None;
 
     log_info("[vietc] Event loop started");
 
@@ -435,12 +441,40 @@ pub fn run_with_evdev(
             return Err(err.into());
         }
         if poll_ret == 0 {
-            if daemon.config.app_state.enabled {
-                let class = shared_window_class.lock().unwrap().clone();
-                if !class.is_empty() && class != last_window_class {
-                    last_window_class = class.clone();
-                    daemon.check_app_change_with(last_window_class.clone());
+            let class = shared_window_class.lock().unwrap().clone();
+            let id = shared_active_window.lock().unwrap().clone();
+            let pid = *shared_window_pid.lock().unwrap();
+            let id_changed = !id.is_empty() && id != last_active_window;
+            let class_changed = !class.is_empty() && class != last_window_class;
+            if id_changed || class_changed {
+                if id_changed {
+                    last_active_window = id;
                 }
+                if !class.is_empty() {
+                    last_window_class = class.clone();
+                }
+                // A window switch must never carry a half-typed word into the
+                // next app; the keystroke path resets for the same reason.
+                daemon.engine.reset();
+                daemon.replay_reset();
+                if daemon.config.app_state.enabled && !class.is_empty() {
+                    let pid = (pid > 0).then_some(pid);
+                    daemon.check_app_change_with_pid(class, pid);
+                }
+            }
+
+            // A blank compositor answer (focus in transition, layer shell) must
+            // not pin a game bypass forever: that is the IME staying dead after
+            // leaving a game. Bounded grace, then trust "no window".
+            if pid == 0 && daemon.is_current_app_bypassed() {
+                let now = Instant::now();
+                let since = *stale_bypass_since.get_or_insert(now);
+                if now.saturating_duration_since(since) > STALE_BYPASS_GRACE {
+                    daemon.app_state.clear_game_bypass();
+                    stale_bypass_since = None;
+                }
+            } else {
+                stale_bypass_since = None;
             }
             // Hotplug: dynamically attach keyboards connected after startup
             let new_devs = discover_new_keyboards(&known_paths);
@@ -491,7 +525,6 @@ pub fn run_with_evdev(
             }
 
             let (ref mut device, ref _name) = devices[i];
-            let caps = device_states[i].caps;
 
             let event_list = match device.fetch_events() {
                 Ok(events) => events.collect::<Vec<_>>(),
@@ -541,6 +574,29 @@ pub fn run_with_evdev(
                     }
                     device_states[i].consumed_keys.insert(keycode);
                     continue;
+                }
+
+                // CapsLock is a lock key. The compositor only ever sees our
+                // injected copy, and wlroots keeps that lock per keyboard
+                // device, so the copy locks the injection device while this
+                // daemon's own case state must follow too — otherwise a letter
+                // gets its case flipped twice. Mirror the toggle here; the
+                // injector compensates for the device lock separately.
+                //
+                // When CapsLock is itself the IME toggle key the press is
+                // swallowed below and never forwarded, so nothing locks: do not
+                // mirror it there.
+                if value == 1
+                    && key == evdev::Key::KEY_CAPSLOCK
+                    && !daemon.config.toggle_key.eq_ignore_ascii_case("capslock")
+                {
+                    for state in device_states.iter_mut() {
+                        state.caps = !state.caps;
+                    }
+                    log_info(&format!(
+                        "[vietc] CapsLock toggled → {}",
+                        if device_states[i].caps { "on" } else { "off" }
+                    ));
                 }
 
                 let eff_key_state = effective_key_state(&device_states, i);
@@ -621,6 +677,12 @@ pub fn run_with_evdev(
                         continue;
                     }
                     if let Some(ch) = key_to_char(key) {
+                        // Same case rule as the grabbed path: in a non-grabbed
+                        // session the app already sees the physical keystroke
+                        // with its own lock, so the engine buffer has to match
+                        // the screen or a replacement would flip the case.
+                        let shift = is_modifier_held_shift(&eff_key_state);
+                        let ch = apply_case(ch, shift, device_states[i].caps);
                         let buf_before = daemon.engine.buffer();
                         let mut commands = daemon.process_key(ch);
                         if commands.is_empty()
@@ -807,7 +869,9 @@ pub fn run_with_evdev(
                                         class
                                     };
                                     injector.set_active_window(&class);
-                                    daemon.check_app_change_with(class);
+                                    let pid = *shared_window_pid.lock().unwrap();
+                                    let pid = (pid > 0).then_some(pid);
+                                    daemon.check_app_change_with_pid(class, pid);
                                 }
 
                                 if daemon.config.password_detection.enabled {
@@ -849,10 +913,10 @@ pub fn run_with_evdev(
                                 }
                             }
 
+                            // Read CapsLock live: a CapsLock press may have been
+                            // handled earlier in this same event batch.
                             let shift = is_modifier_held_shift(&eff_key_state);
-                            if ch.is_ascii_alphabetic() && (shift ^ caps) {
-                                ch = ch.to_ascii_uppercase();
-                            }
+                            ch = apply_case(ch, shift, device_states[i].caps);
                             let buf_before = daemon.engine.buffer().chars().count();
                             let commands = daemon.process_key(ch);
                             if !commands.is_empty() {

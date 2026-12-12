@@ -559,7 +559,14 @@ impl Daemon {
     }
 
     pub fn check_app_change_with(&mut self, new_class: String) {
-        if let Some(should_enable) = self.app_state.update_with_app(new_class) {
+        self.check_app_change_with_pid(new_class, None);
+    }
+
+    /// App change with the focused pid from the same compositor reading as the
+    /// class, so the game decision cannot pair one window's class with another
+    /// window's process tree.
+    pub fn check_app_change_with_pid(&mut self, new_class: String, focused_pid: Option<u32>) {
+        if let Some(should_enable) = self.app_state.update_with_app(new_class, focused_pid) {
             self.engine.set_enabled(should_enable);
             self.write_status();
         }

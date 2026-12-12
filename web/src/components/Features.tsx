@@ -108,7 +108,7 @@ export default function Features() {
                 3. Dynamic Tray & Privacy
               </h3>
               <p className="text-slate-400 text-xs sm:text-sm leading-relaxed mb-4">
-                Biểu tượng khay hệ thống hiển thị màu sắc và kiểu gõ trực quan (<span className="text-slate-200 font-semibold">EN / VN / TLX</span>). Hoạt động hoàn toàn cục bộ 100% không Internet, không telemetry, bảo vệ an toàn cho mật khẩu và lệnh Terminal.
+                Biểu tượng khay hệ thống hiển thị màu sắc và kiểu gõ trực quan (<span className="text-slate-200 font-semibold">E / V</span>). Hoạt động hoàn toàn cục bộ 100% không Internet, không telemetry, bảo vệ an toàn cho mật khẩu và lệnh Terminal.
               </p>
             </div>
             <div className="text-[11px] font-mono text-emerald-400 mt-2 bg-emerald-950/15 p-2.5 rounded-lg border border-emerald-500/10">

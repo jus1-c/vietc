@@ -65,7 +65,7 @@ curl -fsSL https://raw.githubusercontent.com/vndangkhoa/vietc/main/install.sh | 
 
 ### Chuyển đổi chế độ gõ
 - Nhấn **`Ctrl + Space`** (hoặc `Ctrl + Shift`) để xoay vòng: **⚪ ENG (Tiếng Anh) ➔ 🔴 VNI ➔ 🔵 TELEX ➔ ⚪ ENG**
-- Hoặc click trực tiếp vào biểu tượng khay hệ thống (**EN / VN / TLX**).
+- Hoặc click trực tiếp vào biểu tượng khay hệ thống (**E / V**).
 - Điều khiển qua dòng lệnh: `vietcctl status` | `vietcctl cycle` | `vietcctl method telex`
 
 ---

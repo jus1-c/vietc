@@ -5,7 +5,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use super::inject::{run_smooth_replacement, InjectResult, KeyInjector, OutputMethod};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 /// How long to wait after the last Unicode paste before restoring the user's
 /// real clipboard. Each paste pushes this deadline back, so a burst of typing
@@ -66,6 +66,12 @@ pub struct UinputInjector {
     /// Currently selected output method (`OutputMethod::Default` unless a
     /// per-app `[[output_overrides]]` rule selected `Smooth`).
     output_method: AtomicU8,
+    /// The compositor's CapsLock state on THIS injection device. Hyprland and
+    /// wlroots compositors keep the lock flag per keyboard, and the daemon
+    /// forwards the user's CapsLock through this device, so the flag follows
+    /// it. The compositor applies that lock to every keycode we synthesize,
+    /// hence a letter needs Shift only when the wanted case differs from it.
+    caps_lock: AtomicBool,
 }
 
 unsafe impl Send for UinputInjector {}
@@ -148,6 +154,7 @@ impl UinputInjector {
             file,
             clip,
             output_method: AtomicU8::new(0),
+            caps_lock: AtomicBool::new(false),
         })
     }
 
@@ -306,22 +313,28 @@ impl KeyInjector for UinputInjector {
     }
 
     fn send_key_event(&self, keycode: u16, value: i32) -> InjectResult {
+        // Follow the user's CapsLock through this device: the composite
+        // keyboard lock is per device, and this is the device that carries the
+        // forwarded key. Only the press (value 1) toggles it.
+        if keycode == 58 && value == 1 {
+            let next = !self.caps_lock.load(Ordering::Relaxed);
+            self.caps_lock.store(next, Ordering::Relaxed);
+        }
         self.send_uinput_event(EV_KEY, keycode, value);
         self.send_uinput_event(0, 0, 0);
         InjectResult::Success
     }
 
     fn send_char(&self, ch: char) -> InjectResult {
+        let caps = self.caps_lock.load(Ordering::Relaxed);
         if let Some(keycode) = char_to_linux_keycode(ch) {
-            let needs_shift = ch.is_uppercase() || "!@#$%^&*()_+{}|:\"<>?".contains(ch);
-            self.send_key_stroke(keycode, needs_shift);
+            self.send_key_stroke(keycode, stroke_needs_shift(ch, caps));
             return InjectResult::Success;
         }
         // Vietnamese Unicode char: map to base ASCII and send via uinput
         let ascii = strip_vn_diacritic(ch);
         if let Some(keycode) = char_to_linux_keycode(ascii) {
-            let needs_shift = ascii.is_uppercase();
-            self.send_key_stroke(keycode, needs_shift);
+            self.send_key_stroke(keycode, stroke_needs_shift(ascii, caps));
         }
         InjectResult::Success
     }
@@ -908,6 +921,20 @@ fn run_restorer(state: Arc<ClipState>) {
     }
 }
 
+/// Whether a key stroke needs Shift so the compositor renders `ch`.
+///
+/// The compositor applies this device's CapsLock to every keycode we send, so a
+/// letter takes Shift only when the wanted case differs from the lock; a
+/// shifted symbol takes Shift regardless of the lock (CapsLock does not alter
+/// the symbol row).
+fn stroke_needs_shift(ch: char, caps_lock: bool) -> bool {
+    if ch.is_ascii_alphabetic() {
+        ch.is_uppercase() != caps_lock
+    } else {
+        "!@#$%^&*()_+{}|:\"<>?".contains(ch)
+    }
+}
+
 fn strip_vn_diacritic(ch: char) -> char {
     match ch {
         'à' | 'á' | 'ả' | 'ã' | 'ạ' | 'ă' | 'ằ' | 'ắ' | 'ẳ' | 'ẵ' | 'ặ' | 'â' | 'ầ' | 'ấ' | 'ẩ' | 'ẫ' | 'ậ' => 'a',
@@ -1024,4 +1051,32 @@ struct input_id {
     vendor: u16,
     product: u16,
     version: u16,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stroke_needs_shift;
+
+    #[test]
+    fn a_letter_takes_shift_only_against_the_lock() {
+        // CapsLock off: lowercase plain, uppercase shifted.
+        assert!(!stroke_needs_shift('a', false));
+        assert!(stroke_needs_shift('A', false));
+        // CapsLock on: the compositor already uppercases, so Shift is the
+        // way to get a lowercase letter and must be dropped for an uppercase.
+        assert!(stroke_needs_shift('a', true));
+        assert!(!stroke_needs_shift('A', true));
+    }
+
+    #[test]
+    fn symbols_ignore_the_lock() {
+        // CapsLock does not touch the digit/symbol row.
+        assert!(!stroke_needs_shift('1', true));
+        assert!(!stroke_needs_shift('1', false));
+        assert!(stroke_needs_shift('!', true));
+        assert!(stroke_needs_shift('!', false));
+        assert!(stroke_needs_shift('?', true));
+        assert!(!stroke_needs_shift(' ', true));
+        assert!(!stroke_needs_shift('-', false));
+    }
 }

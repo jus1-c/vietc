@@ -34,7 +34,7 @@ curl -fsSL https://raw.githubusercontent.com/vndangkhoa/vietc/main/install.sh | 
 
 ### How to Switch Modes
 - Press **`Ctrl + Space`** (or `Ctrl + Shift`) to cycle: **⚪ EN (English) ➔ 🔴 VNI ➔ 🔵 TELEX ➔ ⚪ EN**
-- Or click the dynamic system tray icon (**EN / VN / TLX**) anytime.
+- Or click the dynamic system tray icon (**E / V**) anytime.
 - CLI controls: `vietcctl status` | `vietcctl cycle` | `vietcctl method telex`
 
 ---
@@ -68,7 +68,7 @@ Viet+ is tested and optimized across modern hype, gaming, and mainstream Linux d
 | 🎋 **Bamboo Composition Core** | Full Vietnamese diacritics (`â, ă, ê, ô, ơ, ư, đ`), smart vowel clusters (`uo ➔ ươ`, `ua ➔ ưa`), and natural tone placement. |
 | 🔡 **Casing Preservation** | Accurately preserves capitalization: `Tieengs ➔ Tiếng`, `TIEENGS ➔ TIẾNG`. |
 | 📝 **Custom Macro Expansion** | Built-in and user-customizable macros (`ko ➔ không`, `dc ➔ được`, `vs ➔ với`, etc.). |
-| 📊 **Dynamic Tray Indicator** | StatusNotifier/AppIndicator tray icon with clear color-coded badges (**EN / VN / TLX**). |
+| 📊 **Dynamic Tray Indicator** | StatusNotifier/AppIndicator tray icon with clear color-coded badges (**E / V**). |
 | 🔒 **Rootless & Secure** | Runs as a standard user systemd service. No root daemon required after initial uinput udev setup. |
 
 ---
@@ -226,7 +226,7 @@ vietc/
 │   ├── uinput_monitor.rs    # wtype (Wayland virtual keyboard) + /dev/uinput
 │   └── wayland_im.rs        # Wayland input-method context
 ├── ui/                      # Dynamic system tray application (ksni)
-│   └── tray.rs              # 3-state icon renderer (EN / VN / TLX)
+│   └── tray.rs              # two-state icon renderer (E / V)
 ├── vietcctl/                # Command-line control interface (IPC)
 ├── web/                     # Official interactive documentation website (React + Vite)
 └── install.sh               # Universal 1-command installer script

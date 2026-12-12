@@ -121,10 +121,74 @@ struct HyprWindowInfo {
     pid: u32,
 }
 
+/// One consistent reading of the focused window: id, class and pid taken from
+/// the same compositor answer, so a class can never be paired with another
+/// window's pid.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FocusedWindow {
+    pub id: String,
+    pub class: String,
+    pub pid: u32,
+}
+
+/// Whether this session is Hyprland, from the two markers Hyprland exports.
+/// Split out so the "do not mix in X11 answers" rule is testable without
+/// touching the process environment.
+fn hyprland_session_from(his: Option<&str>, desktop: Option<&str>) -> bool {
+    his.is_some()
+        || desktop.map_or(false, |d| d.to_lowercase().contains("hyprland"))
+}
+
+fn hyprland_session() -> bool {
+    let his = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok();
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").ok();
+    hyprland_session_from(his.as_deref(), desktop.as_deref())
+}
+
+/// Read the focused window once. On Hyprland this is a single `hyprctl` call
+/// that yields the address, the class and the pid together.
+///
+/// No X11 fallback runs in a Hyprland session, on purpose: XWayland keeps its
+/// own idea of "active window" and reports a different, stale window (measured
+/// 100% disagreement on this machine). Mixing it in turns a momentary
+/// `hyprctl` blank into a wrong app class or a wrong pid, which is what made
+/// the IME stay bypassed after leaving a game. `None` here means "no fresh
+/// answer" — callers keep their previous state.
+pub fn focused_window() -> Option<FocusedWindow> {
+    if let Some(info) = get_hyprland_active_window() {
+        if !info.class.is_empty() {
+            return Some(FocusedWindow {
+                id: info.address,
+                class: info.class,
+                pid: info.pid,
+            });
+        }
+    }
+    if hyprland_session() {
+        return None;
+    }
+
+    // Other compositors: one answer per source, never a mix of sources.
+    if let Some((id, class, _, pid)) = get_sway_focused_window() {
+        if !class.is_empty() {
+            return Some(FocusedWindow { id, class, pid });
+        }
+    }
+    if let Some(id) = get_gnome_active_window_id() {
+        let class = get_gnome_focused_wm_class().unwrap_or_default();
+        let pid = get_gnome_focused_pid().unwrap_or(0);
+        if !class.is_empty() {
+            return Some(FocusedWindow { id, class, pid });
+        }
+    }
+    let id = get_active_window_id()?;
+    let class = get_focused_window_class()?;
+    let pid = get_active_window_pid().unwrap_or(0);
+    Some(FocusedWindow { id, class, pid })
+}
+
 fn get_hyprland_active_window() -> Option<HyprWindowInfo> {
-    if std::env::var("HYPRLAND_INSTANCE_SIGNATURE").is_err()
-        && !std::env::var("XDG_CURRENT_DESKTOP").map_or(false, |d| d.to_lowercase().contains("hyprland"))
-    {
+    if !hyprland_session() {
         return None;
     }
 
@@ -216,6 +280,11 @@ pub fn get_active_window_pid() -> Option<u32> {
         if info.pid > 0 {
             return Some(info.pid);
         }
+    }
+    // A Hyprland session must not fall through to X11: XWayland answers with
+    // its own focused window, which is a different one. No answer is safer.
+    if hyprland_session() {
+        return None;
     }
 
     // Try Sway
@@ -318,6 +387,9 @@ pub fn get_active_window_id() -> Option<String> {
             return Some(info.address);
         }
     }
+    if hyprland_session() {
+        return None;
+    }
 
     // Try Sway
     if let Some((id, _, _, _)) = get_sway_focused_window() {
@@ -383,6 +455,9 @@ pub fn get_focused_window_class() -> Option<String> {
         if !info.class.is_empty() {
             return Some(info.class);
         }
+    }
+    if hyprland_session() {
+        return None;
     }
 
     // Try Sway
@@ -1103,12 +1178,20 @@ impl AppStateManager {
         self.is_password_field
     }
 
-    /// Check if focused app changed with a pre-detected class and return whether engine should be enabled
-    pub fn update_with_app(&mut self, new_class: String) -> Option<bool> {
+    /// Check if focused app changed with a pre-detected class and return whether engine should be enabled.
+    /// `focused_pid` is the pid from the SAME compositor reading as `new_class`;
+    /// `None` means the caller has no snapshot and the pid is looked up here.
+    pub fn update_with_app(&mut self, new_class: String, focused_pid: Option<u32>) -> Option<bool> {
+        // Refresh before the early return: a second window of the same app is a
+        // different process tree and must re-decide the bypass. A pid of 0 (or
+        // no snapshot at all) means "no compositor answer": look it up here.
+        match focused_pid {
+            Some(pid) if pid > 0 => self.refresh_game_bypass_with_pid(pid),
+            _ => self.refresh_game_bypass(),
+        }
         if new_class == self.current_app {
             return None; // No change
         }
-        self.refresh_game_bypass();
 
         let old_app = self.current_app.clone();
         let old_is_terminal = self.is_terminal_app();
@@ -1223,21 +1306,45 @@ impl AppStateManager {
     /// Recompute the process-tree part of the bypass decision. Called when the
     /// focused app changes, not per keystroke.
     fn refresh_game_bypass(&mut self) {
-        self.game_bypass = if self.game_apps.is_empty() {
-            false
-        } else {
-            match get_active_window_pid() {
-                Some(pid) => focused_pid_is_game(pid, &self.game_apps, &self.game_stop),
-                None => false,
+        let pid = get_active_window_pid();
+        let value = match pid {
+            Some(pid) if !self.game_apps.is_empty() => {
+                focused_pid_is_game(pid, &self.game_apps, &self.game_stop)
             }
+            _ => false,
         };
+        self.set_game_bypass(value, pid.unwrap_or(0));
     }
 
     /// Recompute the game decision with the focused PID supplied (tests, and
     /// callers that already resolved the window).
     pub fn refresh_game_bypass_with_pid(&mut self, pid: u32) {
-        self.game_bypass = !self.game_apps.is_empty()
-            && focused_pid_is_game(pid, &self.game_apps, &self.game_stop);
+        let value =
+            !self.game_apps.is_empty() && focused_pid_is_game(pid, &self.game_apps, &self.game_stop);
+        self.set_game_bypass(value, pid);
+    }
+
+    fn set_game_bypass(&mut self, value: bool, pid: u32) {
+        if value != self.game_bypass {
+            eprintln!(
+                "[vietc] Game bypass {} → {} (focused pid {})",
+                if self.game_bypass { "on" } else { "off" },
+                if value { "on" } else { "off" },
+                pid
+            );
+        }
+        self.game_bypass = value;
+    }
+
+    /// Drop the bypass when the compositor stops answering for longer than the
+    /// caller's grace window: a game that just closed must never leave the IME
+    /// switched off, and keeping the IME on inside a game only costs an unused
+    /// keyboard.
+    pub fn clear_game_bypass(&mut self) {
+        if self.game_bypass {
+            eprintln!("[vietc] Game bypass on → off (no focused window answer)");
+        }
+        self.game_bypass = false;
     }
 
     /// The same decision with the focused PID supplied, so it can be tested
@@ -1425,6 +1532,64 @@ mod tests {
         )
     }
 
+    fn own_pid_and_name() -> (u32, String) {
+        let pid = unsafe { libc::getpid() as u32 };
+        let name = fs::read_to_string(format!("/proc/{pid}/status"))
+            .expect("own /proc status")
+            .lines()
+            .find_map(|line| line.strip_prefix("Name:").map(|n| n.trim().to_lowercase()))
+            .expect("own name");
+        (pid, name)
+    }
+
+    #[test]
+    fn a_same_class_update_still_recomputes_the_game_bypass() {
+        // Two windows of one class are two process trees. The class alone must
+        // not decide: a new pid has to re-run the bypass check even when the
+        // class string is unchanged.
+        let (pid, name) = own_pid_and_name();
+        let mut m = game_manager(vec![name.clone()]);
+        m.update_with_app("game-window".into(), Some(pid));
+        assert!(m.is_current_app_bypassed(), "the test process is the game here");
+
+        // Same class, a pid that is not in the game tree: the IME must come back.
+        let mut m = game_manager(vec![name]);
+        m.update_with_app("game-window".into(), Some(pid));
+        assert!(m.is_current_app_bypassed());
+        let not_game = 1u32; // init: never matches the configured name
+        let result = m.update_with_app("game-window".into(), Some(not_game));
+        assert_eq!(result, None, "the class did not change");
+        assert!(!m.is_current_app_bypassed(), "the new pid left the game tree");
+    }
+
+    #[test]
+    fn the_bypass_uses_the_pid_from_the_same_reading() {
+        // The class arrives with the pid it was read with, so a class from one
+        // window can never be paired with another window's process tree.
+        let (pid, name) = own_pid_and_name();
+        let mut m = game_manager(vec![name]);
+        // pid of this process (matches) with a normal app class: bypassed.
+        m.update_with_app("kitty".into(), Some(pid));
+        assert!(m.is_current_app_bypassed());
+        // The same class with init's pid: not bypassed.
+        m.update_with_app("kitty".into(), Some(1));
+        assert!(!m.is_current_app_bypassed());
+    }
+
+    #[test]
+    fn hyprland_sessions_never_accept_x11_window_answers() {
+        // Hyprland marker → true, whatever the desktop string says.
+        assert!(hyprland_session_from(Some("sig"), None));
+        assert!(hyprland_session_from(Some("sig"), Some("sway")));
+        // Desktop marker alone is enough (some launches drop the signature).
+        assert!(hyprland_session_from(None, Some("Hyprland")));
+        assert!(hyprland_session_from(None, Some("hyprland")));
+        // Anything else is not Hyprland and may use the per-backend chain.
+        assert!(!hyprland_session_from(None, None));
+        assert!(!hyprland_session_from(None, Some("sway")));
+        assert!(!hyprland_session_from(None, Some("GNOME")));
+    }
+
     #[test]
     fn process_tree_matches_a_launcher_through_its_child() {
         // The focused process is this test binary; its ancestors are the test
@@ -1447,7 +1612,7 @@ mod tests {
     fn game_apps_disable_the_ime_for_the_focused_process_tree() {
         // A bypass list without the focused process leaves the IME on.
         let mut m = game_manager(vec!["definitely-not-a-real-process".into()]);
-        m.update_with_app("some-game-window".into());
+        m.update_with_app("some-game-window".into(), None);
         assert!(!m.is_current_app_bypassed());
 
         // With the focused process in the list, the whole app is bypassed.
@@ -1459,7 +1624,7 @@ mod tests {
             .find_map(|line| line.strip_prefix("Name:").map(|n| n.trim().to_lowercase()))
             .expect("own name");
         let mut m = game_manager(vec![me.clone()]);
-        m.update_with_app("some-game-window".into());
+        m.update_with_app("some-game-window".into(), None);
         assert!(
             m.is_app_bypassed(Some(pid)),
             "process tree of this test should match {me:?}"
@@ -1468,7 +1633,7 @@ mod tests {
         // A Lutris-launched game is a descendant of `lutris`, so a window with
         // no useful class still bypasses once the launcher is in the list.
         let mut m = game_manager(vec!["lutris".into(), "darling".into()]);
-        m.update_with_app("wine-game-window".into());
+        m.update_with_app("wine-game-window".into(), None);
         // Our own tree is not Lutris, so this must stay on.
         assert!(!m.is_app_bypassed(Some(pid)));
         // A missing PID (no compositor query) must not bypass anything.
@@ -1520,7 +1685,7 @@ mod tests {
         // `is_current_app_bypassed` runs on every keystroke, so it must not
         // query the compositor; it reads the cached flag instead.
         let mut m = game_manager(vec!["lutris".into(), "darling".into()]);
-        m.update_with_app("some-game-window".into());
+        m.update_with_app("some-game-window".into(), None);
         assert!(!m.is_current_app_bypassed(), "fresh manager starts off");
         m.set_game_bypass_for_test(true);
         assert!(
@@ -1614,21 +1779,21 @@ mod tests {
             "telex".into(),
             true,
         );
-        m.update_with_app("steam".into());
+        m.update_with_app("steam".into(), None);
         assert!(m.is_current_app_bypassed());
     }
 
     #[test]
     fn mode_cycle_terminal_vni_skipped_for_two_mode_cycle() {
         let mut m = terminal_manager(vec![Mode::En, Mode::Telex]);
-        m.update_with_app("kitty".into());
+        m.update_with_app("kitty".into(), None);
         assert_eq!(m.effective_method(), "telex");
     }
 
     #[test]
     fn mode_cycle_absent_keeps_terminal_vni_override() {
         let mut m = terminal_manager(default_mode_cycle());
-        m.update_with_app("kitty".into());
+        m.update_with_app("kitty".into(), None);
         assert_eq!(m.effective_method(), "vni");
     }
 }

@@ -68,34 +68,31 @@ fn read_status(fallback: &str) -> String {
 
 
 fn ensure_icons() {
-    // SVG content for Viet+ icons
+    // Viet+ tray icons, redrawn in the UniKey keycap style: a rounded key in
+    // the mode colour, a light face, and the letter cut in the same colour.
+    // Letters are paths, not <text>, so no font has to be present.
     let svg_vn = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-  <rect x="8" y="8" width="112" height="112" rx="24" fill="#e02424"/>
-  <text x="64" y="96" text-anchor="middle" fill="#ffffff" font-size="48" font-weight="bold" font-family="system-ui, sans-serif">VN</text>
-</svg>"##;
-
-    let svg_tlx = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-  <rect x="8" y="8" width="112" height="112" rx="24" fill="#2563eb"/>
-  <text x="64" y="96" text-anchor="middle" fill="#ffffff" font-size="48" font-weight="bold" font-family="system-ui, sans-serif">TLX</text>
+  <rect x="2" y="2" width="124" height="124" rx="26" fill="#fc3b42"/>
+  <rect x="10" y="10" width="108" height="108" rx="19" fill="#ffffff"/>
+  <path d="M38 32h14l12 38 12-38h14L73 96H55z" fill="#fc3b42"/>
 </svg>"##;
 
     let svg_en = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-  <rect x="8" y="8" width="112" height="112" rx="24" fill="#4b5563"/>
-  <text x="64" y="96" text-anchor="middle" fill="#ffffff" font-size="48" font-weight="bold" font-family="system-ui, sans-serif">EN</text>
+  <rect x="2" y="2" width="124" height="124" rx="26" fill="#6b6b6b"/>
+  <rect x="10" y="10" width="108" height="108" rx="19" fill="#ffffff"/>
+  <path d="M42 32h50v14H56v12h28v14H56v10h36v14H42z" fill="#6b6b6b"/>
 </svg>"##;
 
     if let Some(home) = dirs::home_dir() {
         let base = home.join(".local/share/icons");
         let _ = std::fs::create_dir_all(&base);
         let _ = std::fs::write(base.join("vietc-vn.svg"), svg_vn);
-        let _ = std::fs::write(base.join("vietc-tlx.svg"), svg_tlx);
         let _ = std::fs::write(base.join("vietc-en.svg"), svg_en);
 
         for dir in &["scalable", "256x256", "128x128", "64x64", "48x48", "32x32"] {
             let apps = base.join("hicolor").join(dir).join("apps");
             let _ = std::fs::create_dir_all(&apps);
             let _ = std::fs::write(apps.join("vietc-vn.svg"), svg_vn);
-            let _ = std::fs::write(apps.join("vietc-tlx.svg"), svg_tlx);
             let _ = std::fs::write(apps.join("vietc-en.svg"), svg_en);
         }
     }
@@ -242,18 +239,15 @@ impl Tray for VietTray {
     }
 
     fn icon_name(&self) -> String {
-        let is_tlx = self.mode == "vn" && self.im == "telex";
+        // Two states only: E for English, V for either Vietnamese method.
+        let is_vn = self.mode == "vn";
         if is_flatpak() {
-            if is_tlx {
-                "io.github.vietc.VietPlus.vietc-tlx".into()
-            } else if self.mode == "vn" {
+            if is_vn {
                 "io.github.vietc.VietPlus.vietc-vn".into()
             } else {
                 "io.github.vietc.VietPlus.vietc-en".into()
             }
-        } else if is_tlx {
-            "vietc-tlx".into()
-        } else if self.mode == "vn" {
+        } else if is_vn {
             "vietc-vn".into()
         } else {
             "vietc-en".into()

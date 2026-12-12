@@ -70,12 +70,10 @@ package() {
         install -Dm644 packaging/icons/vietc.svg "\$pkgdir/usr/share/icons/hicolor/\$size/apps/vietc.svg"
         install -Dm644 packaging/icons/vietc-en.svg "\$pkgdir/usr/share/icons/hicolor/\$size/apps/vietc-en.svg"
         install -Dm644 packaging/icons/vietc-vn.svg "\$pkgdir/usr/share/icons/hicolor/\$size/apps/vietc-vn.svg"
-        install -Dm644 packaging/icons/vietc-tlx.svg "\$pkgdir/usr/share/icons/hicolor/\$size/apps/vietc-tlx.svg"
     done
     install -Dm644 packaging/icons/vietc.svg "\$pkgdir/usr/share/icons/hicolor/scalable/apps/vietc.svg"
     install -Dm644 packaging/icons/vietc-en.svg "\$pkgdir/usr/share/icons/hicolor/scalable/apps/vietc-en.svg"
     install -Dm644 packaging/icons/vietc-vn.svg "\$pkgdir/usr/share/icons/hicolor/scalable/apps/vietc-vn.svg"
-    install -Dm644 packaging/icons/vietc-tlx.svg "\$pkgdir/usr/share/icons/hicolor/scalable/apps/vietc-tlx.svg"
 
     install -Dm644 LICENSE "\$pkgdir/usr/share/licenses/\$pkgname/LICENSE"
     install -Dm644 README.md "\$pkgdir/usr/share/doc/\$pkgname/README.md"
