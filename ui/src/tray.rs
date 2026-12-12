@@ -70,12 +70,13 @@ fn read_status(fallback: &str) -> String {
 fn ensure_icons() {
     // Bare accent glyphs, no plate behind them: the panel's own colour shows
     // through, so one file works on a dark and a light tray. Colours are
-    // Catppuccin Macchiato (red #ed8796, blue #8aadf4) at 18% fill with a
-    // 5-unit stroke, which keeps the letters visible on either background.
-    // Letters are paths, not <text>, so no font has to be present.
-    let svg_vn = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><path d="M38 32h14l12 38 12-38h14L73 96H55z" fill="#ed8796" fill-opacity="0.18" stroke="#ed8796" stroke-width="5" stroke-linejoin="miter"/></svg>"##;
+    // Catppuccin Macchiato (red #ed8796, blue #8aadf4) at 18% fill under a
+    // 7.5-unit miter stroke. The glyph spans y 16..112 of the 128 box (75%),
+    // because a smaller one reads as a dot at tray size — the panel shrinks the
+    // file to ~16-24 px. Letters are paths, not <text>, so no font is needed.
+    let svg_vn = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><path d="M25 16h21l18 57 18-57h21L78 112H50z" fill="#ed8796" fill-opacity="0.18" stroke="#ed8796" stroke-width="7.5" stroke-linejoin="miter"/></svg>"##;
 
-    let svg_en = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><path d="M39 32h50v14H53v12h28v14H53v10h36v14H39z" fill="#8aadf4" fill-opacity="0.18" stroke="#8aadf4" stroke-width="5" stroke-linejoin="miter"/></svg>"##;
+    let svg_en = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><path d="M26.5 16h75v21H47.5v18h42v21H47.5v15h54v21H26.5z" fill="#8aadf4" fill-opacity="0.18" stroke="#8aadf4" stroke-width="7.5" stroke-linejoin="miter"/></svg>"##;
 
     if let Some(home) = dirs::home_dir() {
         let base = home.join(".local/share/icons");
