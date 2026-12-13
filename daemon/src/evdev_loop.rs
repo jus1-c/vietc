@@ -440,7 +440,13 @@ pub fn run_with_evdev(
             ));
             return Err(err.into());
         }
-        if poll_ret == 0 {
+
+        // Read the focused window on every pass, not only on an idle timeout.
+        // The bypass check that follows every keystroke reads a cached app, so
+        // when this only ran on timeouts, a stream of keys kept the old class
+        // alive: leaving a game or an excluded window left the IME bypassed
+        // until the user stopped typing.
+        {
             let class = shared_window_class.lock().unwrap().clone();
             let id = shared_active_window.lock().unwrap().clone();
             let pid = *shared_window_pid.lock().unwrap();
@@ -476,6 +482,9 @@ pub fn run_with_evdev(
             } else {
                 stale_bypass_since = None;
             }
+        }
+
+        if poll_ret == 0 {
             // Hotplug: dynamically attach keyboards connected after startup
             let new_devs = discover_new_keyboards(&known_paths);
             for (mut dev, name) in new_devs {
@@ -520,6 +529,14 @@ pub fn run_with_evdev(
         // Process events from whichever device(s) have data ready
         let mut dead: Vec<usize> = Vec::new();
         for (i, pfd) in pfds.iter().enumerate() {
+            if fd_is_gone(pfd.revents) {
+                // An unplugged keyboard keeps its fd, and poll reports it hung
+                // up on every pass from then on: left in the set it makes poll
+                // return immediately, which burns a core and starves the idle
+                // branch (no hotplug, no focus refresh, IME stuck bypassed).
+                dead.push(i);
+                continue;
+            }
             if (pfd.revents & libc::POLLIN) == 0 {
                 continue;
             }
@@ -1025,6 +1042,14 @@ pub fn run_with_evdev(
             modifier_toggle.reset();
         }
     }
+}
+
+/// True when poll reports the fd as gone: the device behind it was unplugged
+/// (or the fd closed elsewhere) and no data is waiting. Such a fd must leave the
+/// poll set — polling it again returns at once for ever.
+fn fd_is_gone(revents: i16) -> bool {
+    revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0
+        && revents & libc::POLLIN == 0
 }
 
 /// Extract the device path (the part before " (") from a device label of the
@@ -1750,5 +1775,42 @@ mod tests {
         sim.key(29, 0);
         sim.key(42, 0);
         assert_eq!(sim.toggles, 2);
+    }
+
+    #[test]
+    fn a_hung_up_device_is_retired_instead_of_polled_for_ever() {
+        // An unplugged evdev device keeps its fd and reports POLLHUP on every
+        // poll. Pinning that: a pipe whose write end is closed reports exactly
+        // that, and `fd_is_gone` must retire it, not re-poll it.
+        let mut fds = [0i32; 2];
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        let (read_fd, write_fd) = (fds[0], fds[1]);
+
+        // A live fd with nothing to read is not gone.
+        let mut pfd = libc::pollfd { fd: read_fd, events: libc::POLLIN, revents: 0 };
+        assert_eq!(unsafe { libc::poll(&mut pfd, 1, 0) }, 0);
+        assert!(!fd_is_gone(pfd.revents));
+
+        // Data waiting is not gone either, even with the writer still open.
+        assert_eq!(unsafe { libc::write(write_fd, b"x".as_ptr().cast(), 1) }, 1);
+        pfd.revents = 0;
+        assert_eq!(unsafe { libc::poll(&mut pfd, 1, 0) }, 1);
+        assert!(pfd.revents & libc::POLLIN != 0);
+        assert!(!fd_is_gone(pfd.revents));
+
+        // Drain it: a fd with data left is read first, retired only once empty.
+        let mut buf = [0u8; 1];
+        assert_eq!(unsafe { libc::read(read_fd, buf.as_mut_ptr().cast(), 1) }, 1);
+
+        // Drop the writer: the reader is hung up, which is what a yanked USB
+        // keyboard looks like to the daemon.
+        unsafe { libc::close(write_fd) };
+        pfd.revents = 0;
+        let ready = unsafe { libc::poll(&mut pfd, 1, 100) };
+        assert_eq!(ready, 1, "a hung-up fd must report ready");
+        assert!(pfd.revents & libc::POLLHUP != 0, "revents={:#x}", pfd.revents);
+        assert!(fd_is_gone(pfd.revents));
+
+        unsafe { libc::close(read_fd) };
     }
 }

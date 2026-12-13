@@ -1781,6 +1781,11 @@ mod tests {
         );
         m.update_with_app("steam".into(), None);
         assert!(m.is_current_app_bypassed());
+
+        // Leaving the excluded window must clear the bypass on the next
+        // observation, or the IME stays dead with no way back but a restart.
+        m.update_with_app("kitty".into(), None);
+        assert!(!m.is_current_app_bypassed());
     }
 
     #[test]
