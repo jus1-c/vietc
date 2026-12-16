@@ -620,6 +620,11 @@ pub fn run_with_evdev(
 
                 // Completely bypass all IME processing for terminal emulators, IDE terminals, and games
                 if daemon.is_current_app_bypassed() {
+                    // Chord bookkeeping has to survive the bypass: the user can
+                    // press a key before focusing a game and release it inside,
+                    // and a missed release would keep every later Ctrl+Shift
+                    // cancelled. A chord that straddles the boundary never fires.
+                    chord_hotkey(&mut modifier_toggle, key, value, true);
                     if grabbed {
                         if value == 0 && device_states[i].consumed_keys.remove(&keycode) {
                             continue;
@@ -635,7 +640,7 @@ pub fn run_with_evdev(
                 // were held. The chord keys themselves are never consumed here:
                 // they flow through the normal modifier/navigation paths below,
                 // so Ctrl+Shift+… shortcuts keep reaching the compositor.
-                if modifier_toggle.observe(key, value) {
+                if chord_hotkey(&mut modifier_toggle, key, value, false) {
                     daemon.toggle_method();
                 }
 
@@ -1042,6 +1047,27 @@ pub fn run_with_evdev(
             modifier_toggle.reset();
         }
     }
+}
+
+/// Feed one key event to the chord hotkey. In a bypassed window (game or
+/// excluded app) the event is recorded but never fires a toggle: a chord that
+/// touches the bypassed window did not happen in the app the user is typing
+/// in. Recording still matters — a key pressed before the switch and released
+/// after it would otherwise stay held for the rest of the session, and every
+/// later chord would be refused.
+fn chord_hotkey(
+    toggle: &mut ModifierToggle,
+    key: evdev::Key,
+    value: i32,
+    bypassed: bool,
+) -> bool {
+    if bypassed {
+        if value == 1 || value == 0 {
+            toggle.track(key, value);
+        }
+        return false;
+    }
+    toggle.observe(key, value)
 }
 
 /// True when poll reports the fd as gone: the device behind it was unplugged
@@ -1638,6 +1664,99 @@ mod tests {
                 self.toggles += 1;
             }
         }
+    }
+
+    // A release that happens inside an excluded window must still reach the
+    // chord bookkeeping. Before the fix the bypass branch skipped the event
+    // entirely, so a key pressed in a normal window and released in a game or
+    // an excluded app stayed "held" and every later Ctrl+Shift was refused.
+
+    #[test]
+    fn a_release_inside_a_bypassed_window_does_not_strand_the_chord() {
+        let mut toggle = ModifierToggle::new("shift");
+        let toggles = std::cell::Cell::new(0);
+        let mut key = |code: u16, value: i32, bypassed: bool| {
+            if chord_hotkey(&mut toggle, evdev::Key(code), value, bypassed) {
+                toggles.set(toggles.get() + 1);
+            }
+        };
+
+        // Key pressed in the normal window, released after switching away.
+        key(20, 1, false); // KEY_T down
+        key(20, 0, true);
+
+        // Back in the normal window: a clean chord must toggle right away.
+        key(29, 1, false);
+        key(42, 1, false);
+        key(42, 0, false);
+        assert_eq!(toggles.get(), 1);
+        key(29, 0, false);
+        assert_eq!(toggles.get(), 1);
+
+        // And it re-arms for the next chord.
+        key(29, 1, false);
+        key(42, 1, false);
+        key(29, 0, false);
+        key(42, 0, false);
+        assert_eq!(toggles.get(), 2);
+    }
+
+    #[test]
+    fn a_modifier_release_inside_a_bypassed_window_re_arms_the_chord() {
+        let mut toggle = ModifierToggle::new("shift");
+        let toggles = std::cell::Cell::new(0);
+        let mut key = |code: u16, value: i32, bypassed: bool| {
+            if chord_hotkey(&mut toggle, evdev::Key(code), value, bypassed) {
+                toggles.set(toggles.get() + 1);
+            }
+        };
+
+        // First chord toggles, then Ctrl is released in an excluded window.
+        key(29, 1, false);
+        key(42, 1, false);
+        key(42, 0, false);
+        assert_eq!(toggles.get(), 1);
+        key(29, 0, true);
+
+        // The next chord must toggle again; a missed release would leave the
+        // observer thinking the chord had already fired for ever.
+        key(29, 1, false);
+        key(42, 1, false);
+        key(42, 0, false);
+        assert_eq!(toggles.get(), 2);
+        key(29, 0, false);
+    }
+
+    #[test]
+    fn a_chord_that_touches_a_bypassed_window_never_toggles() {
+        let mut toggle = ModifierToggle::new("shift");
+        let toggles = std::cell::Cell::new(0);
+        let mut key = |code: u16, value: i32, bypassed: bool| {
+            if chord_hotkey(&mut toggle, evdev::Key(code), value, bypassed) {
+                toggles.set(toggles.get() + 1);
+            }
+        };
+
+        // The whole chord happens inside the excluded window.
+        key(29, 1, true);
+        key(42, 1, true);
+        key(42, 0, true);
+        key(29, 0, true);
+        assert_eq!(toggles.get(), 0);
+
+        // Formed in the excluded window, released after leaving it.
+        key(29, 1, true);
+        key(42, 1, true);
+        key(42, 0, false);
+        key(29, 0, false);
+        assert_eq!(toggles.get(), 0);
+
+        // A chord entirely in the normal window still works.
+        key(29, 1, false);
+        key(42, 1, false);
+        key(42, 0, false);
+        key(29, 0, false);
+        assert_eq!(toggles.get(), 1);
     }
 
     #[test]

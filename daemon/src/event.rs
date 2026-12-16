@@ -223,6 +223,29 @@ impl ModifierToggle {
         }
     }
 
+    /// Keep chord bookkeeping current while IME processing is bypassed
+    /// (games and excluded windows). Never fires: a chord that touches a
+    /// bypassed window is not a hotkey. Releases still have to be recorded,
+    /// otherwise a key pressed before entering the window stays "held" for
+    /// the rest of the session and every later chord is refused.
+    pub fn track(&mut self, key: evdev::Key, value: i32) {
+        let Some(kind) = self.kind else {
+            return;
+        };
+        match value {
+            1 => {
+                self.on_press(key, kind);
+                if self.held_classes[0] || self.held_classes[1] {
+                    self.cancelled = true;
+                }
+            }
+            0 => {
+                self.on_release(key, kind);
+            }
+            _ => {}
+        }
+    }
+
     fn on_press(&mut self, key: evdev::Key, kind: ModifierChordKind) {
         match modifier_chord_class(key, kind) {
             Some(class) => {
