@@ -119,6 +119,7 @@ struct HyprWindowInfo {
     class: String,
     title: String,
     pid: u32,
+    xwayland: bool,
 }
 
 /// One consistent reading of the focused window: id, class and pid taken from
@@ -157,10 +158,13 @@ fn hyprland_session() -> bool {
 pub fn focused_window() -> Option<FocusedWindow> {
     if let Some(info) = get_hyprland_active_window() {
         if !info.class.is_empty() {
+            let pid = resolve_xwayland_pid(&info, |class, title| {
+                xwayland_window_pid(class, title, info.pid)
+            });
             return Some(FocusedWindow {
                 id: info.address,
                 class: info.class,
-                pid: info.pid,
+                pid,
             });
         }
     }
@@ -214,13 +218,165 @@ fn get_hyprland_active_window() -> Option<HyprWindowInfo> {
     let class = val.get("class").and_then(|c| c.as_str()).unwrap_or_default().to_lowercase();
     let title = val.get("title").and_then(|t| t.as_str()).unwrap_or_default().to_lowercase();
     let pid = val.get("pid").and_then(|p| p.as_u64()).unwrap_or(0) as u32;
+    let xwayland = val
+        .get("xwayland")
+        .and_then(|x| x.as_bool())
+        .unwrap_or(false);
 
     Some(HyprWindowInfo {
         address,
         class,
         title,
         pid,
+        xwayland,
     })
+}
+
+/// Is a pid the compositor reported still running? Hyprland caches the pid it
+/// saw when the window mapped, and for an XWayland window that process can
+/// exit while the window lives on: Unity/Proton games relaunch themselves, so
+/// the cached pid then belongs to nothing and the game-bypass walk reads a
+/// process tree that is not the game's. `/proc` is the cheapest check.
+fn pid_is_live(pid: u32) -> bool {
+    pid > 0 && std::path::Path::new(&format!("/proc/{pid}")).exists()
+}
+
+/// Keep the compositor's pid unless this is an XWayland window whose cached
+/// pid is gone; only then pay for the X11 lookup. `lookup` is called at most
+/// once, and never for native Wayland windows or live pids, so the poller's
+/// focus read costs nothing in the normal case.
+fn resolve_xwayland_pid(
+    info: &HyprWindowInfo,
+    lookup: impl FnOnce(&str, &str) -> Option<u32>,
+) -> u32 {
+    if !info.xwayland || pid_is_live(info.pid) {
+        return info.pid;
+    }
+    lookup(&info.class, &info.title).unwrap_or(info.pid)
+}
+
+/// One X11 window's identity, read in a single `xprop` call.
+struct X11WindowInfo {
+    class: String,
+    title: String,
+    pid: u32,
+}
+
+/// Parse the three properties `xprop -id` prints for one window.
+fn parse_x11_window(props: &str) -> Option<X11WindowInfo> {
+    let class = props
+        .lines()
+        .find(|line| line.starts_with("WM_CLASS"))
+        .and_then(|line| line.split('"').nth(1))
+        .unwrap_or_default()
+        .trim()
+        .to_lowercase();
+    if class.is_empty() {
+        return None;
+    }
+    let pid = props
+        .lines()
+        .find(|line| line.starts_with("_NET_WM_PID"))
+        .and_then(|line| line.split('=').nth(1))
+        .and_then(|value| value.trim().parse::<u32>().ok())?;
+    let title = props
+        .lines()
+        .find(|line| line.starts_with("_NET_WM_NAME"))
+        .and_then(|line| line.split('"').nth(1))
+        .unwrap_or_default()
+        .trim()
+        .to_lowercase();
+    Some(X11WindowInfo { class, title, pid })
+}
+
+/// Pick the X11 window that is the same window the compositor named. An exact
+/// class+title match wins; failing that, a class that occurs exactly once is
+/// still the same window, because a game can retitle itself between the two
+/// reads. Windows that differ in either field are never matched across, so a
+/// different app can never supply the game's pid.
+fn pick_x11_window_pid(class: &str, title: &str, windows: &[X11WindowInfo]) -> Option<u32> {
+    let class = class.to_lowercase();
+    let title = title.to_lowercase();
+    let same_class: Vec<&X11WindowInfo> = windows
+        .iter()
+        .filter(|window| window.pid > 0 && window.class == class)
+        .collect();
+    if let Some(exact) = same_class
+        .iter()
+        .find(|window| !title.is_empty() && window.title == title)
+    {
+        return Some(exact.pid);
+    }
+    match same_class.as_slice() {
+        [only] => Some(only.pid),
+        _ => None,
+    }
+}
+
+/// Memo for the X11 pid lookup, keyed by the window identity *and* the pid
+/// the compositor reported. The reported pid is exactly what makes this entry
+/// current: it changes when the game restarts and maps a new window, so a new
+/// key forces a fresh lookup and a cached answer never outlives its window.
+/// A failed lookup is memoized the same way, so a window X11 does not list is
+/// probed once instead of spawning xprop processes on every 250 ms poll.
+fn memoized_xwayland_pid(class: &str, title: &str, reported_pid: u32) -> Option<u32> {
+    static MEMO: std::sync::Mutex<Option<((String, String, u32), Option<u32>)>> =
+        std::sync::Mutex::new(None);
+    let key = (class.to_lowercase(), title.to_lowercase(), reported_pid);
+    if let Ok(guard) = MEMO.lock() {
+        if let Some((cached_key, cached)) = guard.as_ref() {
+            if *cached_key == key {
+                return *cached;
+            }
+        }
+    }
+    let resolved = lookup_xwayland_pid(class, title);
+    if let Ok(mut guard) = MEMO.lock() {
+        *guard = Some((key, resolved));
+    }
+    resolved
+}
+
+/// Resolve the pid of an XWayland window through X11 itself. This is not a
+/// focus fallback: it runs only for the window Hyprland already named, and
+/// only when that window's cached pid is gone, so a stale XWayland focus
+/// answer can never pull in a different app.
+fn xwayland_window_pid(class: &str, title: &str, reported_pid: u32) -> Option<u32> {
+    memoized_xwayland_pid(class, title, reported_pid)
+}
+
+fn lookup_xwayland_pid(class: &str, title: &str) -> Option<u32> {
+    let list = run_as_user("xprop")
+        .args(["-root", "_NET_CLIENT_LIST"])
+        .output()
+        .ok()?;
+    if !list.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&list.stdout);
+    let ids: Vec<&str> = text
+        .split("window id #")
+        .nth(1)?
+        .split(',')
+        .map(str::trim)
+        .filter(|id| id.starts_with("0x"))
+        .take(32)
+        .collect();
+    let mut windows = Vec::new();
+    for id in ids {
+        let Ok(output) = run_as_user("xprop")
+            .args(["-id", id, "WM_CLASS", "_NET_WM_PID", "_NET_WM_NAME"])
+            .output()
+        else {
+            continue;
+        };
+        if output.status.success() {
+            if let Some(info) = parse_x11_window(&String::from_utf8_lossy(&output.stdout)) {
+                windows.push(info);
+            }
+        }
+    }
+    pick_x11_window_pid(class, title, &windows)
 }
 
 fn get_sway_focused_window() -> Option<(String, String, String, u32)> {
@@ -275,10 +431,14 @@ fn find_sway_focused_node(val: &serde_json::Value) -> Option<(String, String, St
 
 /// Get the active window's PID (works on Wayland GNOME via D-Bus, Hyprland, Sway, X11 via xprop)
 pub fn get_active_window_pid() -> Option<u32> {
-    // Try Hyprland first
+    // Try Hyprland first. Same stale-pid rule as `focused_window`: an XWayland
+    // window whose cached pid exited still has a live pid in X11.
     if let Some(info) = get_hyprland_active_window() {
-        if info.pid > 0 {
-            return Some(info.pid);
+        let pid = resolve_xwayland_pid(&info, |class, title| {
+            xwayland_window_pid(class, title, info.pid)
+        });
+        if pid > 0 {
+            return Some(pid);
         }
     }
     // A Hyprland session must not fall through to X11: XWayland answers with
@@ -1560,6 +1720,92 @@ mod tests {
         let result = m.update_with_app("game-window".into(), Some(not_game));
         assert_eq!(result, None, "the class did not change");
         assert!(!m.is_current_app_bypassed(), "the new pid left the game tree");
+    }
+
+    fn x11_window(class: &str, title: &str, pid: u32) -> X11WindowInfo {
+        X11WindowInfo { class: class.into(), title: title.into(), pid }
+    }
+
+    #[test]
+    fn xprop_output_parses_to_one_window() {
+        // Verbatim output on this machine for the Proton game window.
+        let props = "_NET_WM_PID(CARDINAL) = 1561523\n\
+                     WM_CLASS(STRING) = \"browndust ii.exe\", \"browndust ii.exe\"\n\
+                     _NET_WM_NAME(UTF8_STRING) = \"BrownDust II\"\n";
+        let window = parse_x11_window(props).expect("parsed");
+        assert_eq!(window.class, "browndust ii.exe");
+        assert_eq!(window.title, "browndust ii");
+        assert_eq!(window.pid, 1561523);
+        // A window with no _NET_WM_PID is unusable, not a zero pid.
+        assert!(parse_x11_window("WM_CLASS(STRING) = \"x\", \"x\"\n").is_none());
+    }
+
+    #[test]
+    fn a_stale_xwayland_pid_is_replaced_by_the_window_pid() {
+        // Hyprland caches the pid from when the window mapped; a Proton game
+        // relaunching itself leaves that pid dead while the window lives on.
+        let stale = HyprWindowInfo {
+            address: "0x559f0de3da90".into(),
+            class: "browndust ii.exe".into(),
+            title: "browndust ii".into(),
+            pid: 567785,
+            xwayland: true,
+        };
+        let mut lookups = 0;
+        let pid = resolve_xwayland_pid(&stale, |class, title| {
+            lookups += 1;
+            assert_eq!(class, "browndust ii.exe");
+            assert_eq!(title, "browndust ii");
+            Some(1561523)
+        });
+        assert_eq!(pid, 1561523);
+        assert_eq!(lookups, 1, "the X11 lookup runs exactly once");
+    }
+
+    #[test]
+    fn a_live_pid_is_never_replaced() {
+        // This test process is alive; a native Wayland window is not XWayland.
+        let own = unsafe { libc::getpid() as u32 };
+        for xwayland in [true, false] {
+            let info = HyprWindowInfo {
+                address: "0x1".into(),
+                class: "kitty".into(),
+                title: "kitty".into(),
+                pid: own,
+                xwayland,
+            };
+            let pid = resolve_xwayland_pid(&info, |_, _| panic!("no lookup expected"));
+            assert_eq!(pid, own);
+        }
+    }
+
+    #[test]
+    fn a_window_of_another_class_is_not_borrowed() {
+        // The X11 list can hold other windows. Another class is never the
+        // window the compositor named, even with a matching title.
+        let windows = vec![
+            x11_window("some other game.exe", "browndust ii", 222),
+            x11_window("kitty", "browndust ii", 333),
+        ];
+        assert_eq!(pick_x11_window_pid("browndust ii.exe", "browndust ii", &windows), None);
+    }
+
+    #[test]
+    fn one_window_of_the_class_is_the_window_even_after_a_retitle() {
+        // The game retitled itself between the compositor read and the X11
+        // read: the single window of that class is still the same window.
+        let windows = vec![x11_window("browndust ii.exe", "browndust ii - chapter 3", 1561523)];
+        assert_eq!(
+            pick_x11_window_pid("browndust ii.exe", "browndust ii", &windows),
+            Some(1561523)
+        );
+        // Two windows of the class are ambiguous: never guess.
+        let windows = vec![
+            x11_window("browndust ii.exe", "browndust ii", 111),
+            x11_window("browndust ii.exe", "browndust ii", 222),
+        ];
+        assert_eq!(pick_x11_window_pid("browndust ii.exe", "browndust ii", &windows), Some(111));
+        assert_eq!(pick_x11_window_pid("browndust ii.exe", "not either", &windows), None);
     }
 
     #[test]
