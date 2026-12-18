@@ -30,6 +30,9 @@ const NAV_HOLD_REPEAT_DELAY: Duration = Duration::from_millis(400);
 const NAV_HOLD_REPEAT_INTERVAL: Duration = Duration::from_millis(65);
 const CROSS_INTERFACE_DEDUP_WINDOW: Duration = Duration::from_millis(50);
 const TOGGLE_DEBOUNCE_WINDOW: Duration = Duration::from_millis(180);
+/// How long after forwarding CapsLock the compositor's LED may still show the
+/// previous lock state. Matches the injector's confirmation window.
+const CAPS_CONFIRM_GRACE: Duration = Duration::from_millis(150);
 /// How long a game bypass survives without any focused-window answer before it
 /// is dropped. Long enough to ride out a focus transition, short enough that a
 /// closed game never leaves the IME dead.
@@ -305,6 +308,22 @@ impl CrossInterfaceDedup {
     }
 }
 
+/// Pick the lock state the daemon should start in. In grabbed mode the
+/// compositor only sees the injection keyboard, whose fresh uinput state is
+/// authoritative; the physical keyboard LEDs can hold a stale pre-grab state.
+fn initial_caps_lock(grabbed: bool, injector_caps: Option<bool>, physical_caps: bool) -> bool {
+    if grabbed {
+        injector_caps.unwrap_or(false)
+    } else {
+        physical_caps
+    }
+}
+
+/// Return the newly confirmed lock state when it differs from the mirrored one.
+fn reconcile_caps_lock(current: bool, confirmed: Option<bool>) -> Option<bool> {
+    confirmed.filter(|c| *c != current)
+}
+
 pub fn run_with_evdev(
     devices: &mut Vec<(evdev::Device, String)>,
     daemon: &mut Daemon,
@@ -374,6 +393,11 @@ pub fn run_with_evdev(
         }
     }
 
+    let physical_caps = devices
+        .iter()
+        .any(|(d, _)| is_caps_lock_on(d));
+    let mut caps_lock =
+        initial_caps_lock(grabbed, injector.caps_lock_state(), physical_caps);
     let mut device_states: Vec<DeviceState> = devices
         .iter()
         .map(|(d, n)| {
@@ -381,7 +405,7 @@ pub fn run_with_evdev(
             let phys_id = crate::device::get_device_phys_id(std::path::Path::new(&path));
             DeviceState {
                 key_state: evdev::AttributeSet::new(),
-                caps: is_caps_lock_on(d),
+                caps: if grabbed { caps_lock } else { is_caps_lock_on(d) },
                 consumed_keys: HashSet::new(),
                 path,
                 phys_id,
@@ -394,6 +418,7 @@ pub fn run_with_evdev(
     let mut nav_guard = NavGuard::default();
     let mut cross_dedup = CrossInterfaceDedup::default();
     let mut modifier_toggle = ModifierToggle::new(&daemon.config.toggle_key);
+    let mut last_caps_press: Option<Instant> = None;
     let mut last_toggle_time: Option<Instant> = None;
     let mut last_active_window = String::new();
     let mut last_window_class = String::new();
@@ -495,7 +520,11 @@ pub fn run_with_evdev(
                         log_info(&format!("[vietc] Hotplug grabbed keyboard: {}", name));
                     }
                 }
-                let caps = is_caps_lock_on(&dev);
+                let caps = if grabbed {
+                    caps_lock
+                } else {
+                    is_caps_lock_on(&dev)
+                };
                 let phys_id = crate::device::get_device_phys_id(std::path::Path::new(&path));
                 log_info(&format!("[vietc] Hotplug connected keyboard: {}", name));
                 devices.push((dev, name.clone()));
@@ -593,6 +622,28 @@ pub fn run_with_evdev(
                     continue;
                 }
 
+                // Reconcile with the lock state the compositor confirmed on our
+                // injection keyboard's LED. Skipped right after a CapsLock
+                // press we forwarded because the compositor may not have
+                // processed it yet.
+                if grabbed
+                    && last_caps_press
+                        .map_or(true, |t| now.saturating_duration_since(t) > CAPS_CONFIRM_GRACE)
+                {
+                    if let Some(confirmed) =
+                        reconcile_caps_lock(caps_lock, injector.caps_lock_state())
+                    {
+                        caps_lock = confirmed;
+                        for state in device_states.iter_mut() {
+                            state.caps = caps_lock;
+                        }
+                        log_info(&format!(
+                            "[vietc] CapsLock state synced → {}",
+                            if confirmed { "on" } else { "off" }
+                        ));
+                    }
+                }
+
                 // CapsLock is a lock key. The compositor only ever sees our
                 // injected copy, and wlroots keeps that lock per keyboard
                 // device, so the copy locks the injection device while this
@@ -607,8 +658,16 @@ pub fn run_with_evdev(
                     && key == evdev::Key::KEY_CAPSLOCK
                     && !daemon.config.toggle_key.eq_ignore_ascii_case("capslock")
                 {
-                    for state in device_states.iter_mut() {
-                        state.caps = !state.caps;
+                    if grabbed {
+                        caps_lock = !caps_lock;
+                        last_caps_press = Some(now);
+                        for state in device_states.iter_mut() {
+                            state.caps = caps_lock;
+                        }
+                    } else {
+                        for state in device_states.iter_mut() {
+                            state.caps = !state.caps;
+                        }
                     }
                     log_info(&format!(
                         "[vietc] CapsLock toggled → {}",
@@ -1168,6 +1227,27 @@ fn discover_new_keyboards(existing_paths: &HashSet<String>) -> Vec<(evdev::Devic
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grabbed_mode_ignores_stale_physical_led_and_uses_uinput_lock() {
+        // Physical CapsLock on but the fresh injection keyboard is unlocked:
+        // engine and injector must both start unlocked, not mixed.
+        assert!(!initial_caps_lock(true, Some(false), true));
+        assert!(initial_caps_lock(true, Some(true), false));
+        // Non-grabbed mode leaves the lock on the physical keyboard.
+        assert!(initial_caps_lock(false, Some(false), true));
+    }
+
+    #[test]
+    fn reconciliation_adopts_only_a_confirmed_change() {
+        // Compositor reports a different confirmed state (e.g. after its
+        // keyboard state was reset): the mirror follows it.
+        assert_eq!(reconcile_caps_lock(true, Some(false)), Some(false));
+        assert_eq!(reconcile_caps_lock(false, Some(true)), Some(true));
+        // Matching or unavailable LED leaves the mirror alone.
+        assert_eq!(reconcile_caps_lock(true, Some(true)), None);
+        assert_eq!(reconcile_caps_lock(true, None), None);
+    }
 
     #[test]
     fn ctrl_c_and_ctrl_v_emit_single_atomic_tap_and_drop_bounce() {

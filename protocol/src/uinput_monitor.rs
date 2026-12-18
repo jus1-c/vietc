@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 use std::fs::{File, OpenOptions};
 use std::os::unix::io::AsRawFd;
+use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -19,12 +20,19 @@ const UI_SET_EVBIT: u64 = 0x40045564;
 const UI_SET_KEYBIT: u64 = 0x40045565;
 #[allow(dead_code)]
 const UI_SET_ABSBIT: u64 = 0x40045566;
+const UI_SET_LEDBIT: u64 = 0x40045569;
 const UI_DEV_CREATE: u64 = 0x5501;
 const UI_DEV_DESTROY: u64 = 0x5502;
 const UI_DEV_SETUP: u64 = 0x405c5503;
 const EV_KEY: u16 = 0x01;
+const EV_LED: u16 = 0x11;
 #[allow(dead_code)]
 const EV_ABS: u16 = 0x03;
+const LED_NUML: u16 = 0;
+const LED_CAPSL: u16 = 1;
+const LED_SCROLLL: u16 = 2;
+/// How long after forwarding CapsLock the LED may still show the old lock.
+const CAPS_CONFIRM_GRACE: Duration = Duration::from_millis(150);
 /// Maximum keyboard keycode (0-255). Stops before mouse button codes
 /// (BTN_MISC = 256, BTN_LEFT = 272) to avoid X11 treating the uinput
 /// device as a pointer.
@@ -72,6 +80,13 @@ pub struct UinputInjector {
     /// it. The compositor applies that lock to every keycode we synthesize,
     /// hence a letter needs Shift only when the wanted case differs from it.
     caps_lock: AtomicBool,
+    /// When the last CapsLock press was forwarded, so the LED readback is not
+    /// trusted before the compositor has had time to process it.
+    caps_sent_at: Mutex<Option<Instant>>,
+    /// The injection device's own evdev node. Reading EVIOCGLED reports the
+    /// lock LED the compositor actually set, which is the initial state a
+    /// freshly created uinput keyboard must start in.
+    led_file: Option<File>,
 }
 
 unsafe impl Send for UinputInjector {}
@@ -104,6 +119,15 @@ impl UinputInjector {
         ioctl(fd, UI_SET_EVBIT, EV_KEY as u64)
             .map_err(|e| format!("UI_SET_EVBIT failed: {}", e))?;
 
+        // Advertise the standard keyboard LEDs so the compositor reports the
+        // lock state back through this device.
+        ioctl(fd, UI_SET_EVBIT, EV_LED as u64)
+            .map_err(|e| format!("UI_SET_EVBIT(EV_LED) failed: {}", e))?;
+        for led in [LED_NUML, LED_CAPSL, LED_SCROLLL] {
+            ioctl(fd, UI_SET_LEDBIT, led as u64)
+                .map_err(|e| format!("UI_SET_LEDBIT {} failed: {}", led, e))?;
+        }
+
         // Enable all keyboard keycodes we'll need (0-255).
         // KEY_MAX (0x1ff) includes mouse button codes (BTN_LEFT=272 etc.)
         // which would make X11 treat this device as a pointer and conflict
@@ -134,6 +158,12 @@ impl UinputInjector {
         // Small delay for device to be ready
         std::thread::sleep(std::time::Duration::from_millis(10));
 
+        let led_file = open_uinput_event_node(name);
+        let caps_lock = led_file
+            .as_ref()
+            .and_then(read_caps_lock_led)
+            .unwrap_or(false);
+
         let clip = Arc::new(ClipState {
             inner: Mutex::new(ClipInner {
                 saved_clipboard: None,
@@ -154,7 +184,9 @@ impl UinputInjector {
             file,
             clip,
             output_method: AtomicU8::new(0),
-            caps_lock: AtomicBool::new(false),
+            caps_lock: AtomicBool::new(caps_lock),
+            caps_sent_at: Mutex::new(None),
+            led_file,
         })
     }
 
@@ -317,16 +349,21 @@ impl KeyInjector for UinputInjector {
         // keyboard lock is per device, and this is the device that carries the
         // forwarded key. Only the press (value 1) toggles it.
         if keycode == 58 && value == 1 {
-            let next = !self.caps_lock.load(Ordering::Relaxed);
+            let next = next_caps_lock(self.caps_lock.load(Ordering::Relaxed), keycode, value);
             self.caps_lock.store(next, Ordering::Relaxed);
+            *self.caps_sent_at.lock().unwrap() = Some(Instant::now());
         }
         self.send_uinput_event(EV_KEY, keycode, value);
         self.send_uinput_event(0, 0, 0);
         InjectResult::Success
     }
 
+    fn caps_lock_state(&self) -> Option<bool> {
+        self.led_file.as_ref().and_then(read_caps_lock_led)
+    }
+
     fn send_char(&self, ch: char) -> InjectResult {
-        let caps = self.caps_lock.load(Ordering::Relaxed);
+        let caps = self.effective_caps();
         if let Some(keycode) = char_to_linux_keycode(ch) {
             self.send_key_stroke(keycode, stroke_needs_shift(ch, caps));
             return InjectResult::Success;
@@ -426,6 +463,26 @@ impl KeyInjector for UinputInjector {
 }
 
 impl UinputInjector {
+    /// CapsLock state to apply to a synthesized character. Prefer the LED the
+    /// compositor confirmed, but trust the optimistic toggle while a just-sent
+    /// CapsLock press may still be in flight.
+    fn effective_caps(&self) -> bool {
+        let mirror = self.caps_lock.load(Ordering::Relaxed);
+        let just_sent = self
+            .caps_sent_at
+            .lock()
+            .unwrap()
+            .map_or(false, |t| t.elapsed() < CAPS_CONFIRM_GRACE);
+        if just_sent {
+            return mirror;
+        }
+        if let Some(confirmed) = self.led_file.as_ref().and_then(read_caps_lock_led) {
+            self.caps_lock.store(confirmed, Ordering::Relaxed);
+            return confirmed;
+        }
+        mirror
+    }
+
     fn output_method(&self) -> OutputMethod {
         match self.output_method.load(Ordering::Relaxed) {
             1 => OutputMethod::Smooth,
@@ -877,6 +934,59 @@ impl UinputInjector {
 
 }
 
+fn next_caps_lock(caps: bool, keycode: u16, value: i32) -> bool {
+    if keycode == 58 && value == 1 {
+        !caps
+    } else {
+        caps
+    }
+}
+
+/// Find this injector's own evdev node by its uinput device name. A freshly
+/// created device can appear in sysfs slightly after UI_DEV_CREATE.
+fn open_uinput_event_node(name: &str) -> Option<File> {
+    for _ in 0..30 {
+        let entries = std::fs::read_dir("/sys/class/input").ok()?;
+        let mut node = None;
+        for entry in entries.flatten() {
+            let file_name = entry.file_name();
+            let file_name = file_name.to_string_lossy();
+            if !file_name.starts_with("event") {
+                continue;
+            }
+            let dev_name = entry.path().join("device/name");
+            if std::fs::read_to_string(dev_name)
+                .map(|n| n.trim() == name)
+                .unwrap_or(false)
+            {
+                node = Some(PathBuf::from("/dev/input").join(file_name.as_ref()));
+                break;
+            }
+        }
+        if let Some(node) = node {
+            if let Ok(file) = OpenOptions::new().read(true).open(node) {
+                return Some(file);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    None
+}
+
+/// Read the EVIOCGLED bitset from the injection device's evdev node.
+fn read_caps_lock_led(file: &File) -> Option<bool> {
+    let request = ((2u64 << 30)
+        | ((std::mem::size_of::<libc::c_ulong>() as u64) << 16)
+        | ((b'E' as u64) << 8)
+        | 0x19) as libc::c_ulong;
+    let mut bits: libc::c_ulong = 0;
+    let rc = unsafe { libc::ioctl(file.as_raw_fd(), request, &mut bits) };
+    if rc < 0 {
+        return None;
+    }
+    Some((bits & (1 << LED_CAPSL)) != 0)
+}
+
 impl Drop for UinputInjector {
     fn drop(&mut self) {
         {
@@ -1055,7 +1165,7 @@ struct input_id {
 
 #[cfg(test)]
 mod tests {
-    use super::stroke_needs_shift;
+    use super::{next_caps_lock, stroke_needs_shift};
 
     #[test]
     fn a_letter_takes_shift_only_against_the_lock() {
@@ -1066,6 +1176,27 @@ mod tests {
         // way to get a lowercase letter and must be dropped for an uppercase.
         assert!(stroke_needs_shift('a', true));
         assert!(!stroke_needs_shift('A', true));
+    }
+
+    #[test]
+    fn injected_case_matches_the_lock_across_shift_combinations() {
+        for caps in [false, true] {
+            for shift in [false, true] {
+                let engine = if shift ^ caps { 'A' } else { 'a' };
+                let sent_shift = stroke_needs_shift(engine, caps);
+                let screen = if sent_shift ^ caps { 'A' } else { 'a' };
+                assert_eq!(screen, engine, "shift={shift} caps={caps}");
+            }
+        }
+    }
+
+    #[test]
+    fn caps_lock_toggle_applies_to_the_very_next_char() {
+        let caps = next_caps_lock(false, 58, 1);
+        assert!(caps);
+        assert!(!stroke_needs_shift('A', caps));
+        assert_eq!(next_caps_lock(caps, 58, 0), caps);
+        assert_eq!(next_caps_lock(caps, 58, 2), caps);
     }
 
     #[test]

@@ -157,6 +157,12 @@ pub trait KeyInjector {
     fn set_output_method(&self, _method: OutputMethod) -> InjectResult {
         InjectResult::NotSupported
     }
+    /// Confirmed CapsLock lock state on the keyboard device that carries
+    /// injected keys, when the backend can report it. `None` means the backend
+    /// cannot confirm the compositor's lock state.
+    fn caps_lock_state(&self) -> Option<bool> {
+        None
+    }
     fn flush(&self) -> InjectResult;
 
     fn send_backspaces(&self, count: usize) -> InjectResult {
