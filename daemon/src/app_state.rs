@@ -1463,6 +1463,12 @@ impl AppStateManager {
         self.game_bypass
     }
 
+    /// Whether the focused process tree is a game. Kept separate from the full
+    /// bypass decision so input capture can be handed back only for games.
+    pub fn game_bypassed(&self) -> bool {
+        self.game_bypass
+    }
+
     /// Recompute the process-tree part of the bypass decision. Called when the
     /// focused app changes, not per keystroke.
     fn refresh_game_bypass(&mut self) {

@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
+use std::io::{BufRead, BufReader};
+use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
+use std::time::Duration;
 
 mod app_state;
 mod commands;
@@ -209,7 +212,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     log_info(&format!(
         "Display: {:?} ({})",
         display,
-        compositor.unwrap_or_else(|| "unknown".into())
+        compositor.as_deref().unwrap_or("unknown")
     ));
     log_info(&format!("Input method: {:?}", daemon.config.input_method));
     log_info(&format!(
@@ -293,6 +296,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let shared_window_pid = Arc::new(Mutex::new(0u32));
     let config_changed = Arc::new(AtomicBool::new(false));
     let status_changed = Arc::new(AtomicBool::new(false));
+    // Hyprland focus events wake the 250 ms poll below immediately, so a game
+    // transition is picked up without waiting for the next timed sample.
+    let focus_signal = Arc::new((Mutex::new(0u64), Condvar::new()));
 
     {
         let shared_active_window = shared_active_window.clone();
@@ -302,6 +308,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let config_path = config_path.clone();
         let status_changed = status_changed.clone();
         let engine_enabled = engine_enabled.clone();
+        let focus_signal = focus_signal.clone();
         let mut last_modified = std::fs::metadata(&config_path)
             .and_then(|m| m.modified())
             .unwrap_or(std::time::SystemTime::now());
@@ -322,6 +329,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .unwrap_or_else(|| std::path::PathBuf::from("/tmp/vietc-method"));
             let mut last_method = String::new();
             loop {
+                // Capture the generation BEFORE reading focus. An event that
+                // arrives during the read makes the wait below return at once,
+                // so a focus change is never lost between publishing and sleep.
+                let (generation_lock, generation_cv) = &*focus_signal;
+                let generation = generation_lock.lock().unwrap();
+                let observed_generation = *generation;
+                drop(generation);
+
                 // One reading per poll: id, class and pid from the same
                 // compositor answer, so they can never describe different
                 // windows. A blank answer keeps the previous state.
@@ -377,8 +392,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
 
-                thread::sleep(std::time::Duration::from_millis(250));
+                let generation = generation_lock.lock().unwrap();
+                let _ = generation_cv
+                    .wait_timeout_while(generation, Duration::from_millis(250), |g| {
+                        *g == observed_generation
+                    })
+                    .unwrap();
             }
+        });
+    }
+
+    // Wake the focus poll on Hyprland's own activewindow events. The fallback
+    // 250 ms wait above still covers compositors without this socket.
+    if matches!(compositor.as_deref(), Some("Hyprland")) {
+        let focus_signal = focus_signal.clone();
+        thread::spawn(move || loop {
+            if let Some(socket) = hyprland_socket2_path() {
+                if let Ok(stream) = UnixStream::connect(&socket) {
+                    let reader = BufReader::new(stream);
+                    for line in reader.lines() {
+                        let Ok(line) = line else { break };
+                        if is_focus_event(&line) {
+                            let (lock, cv) = &*focus_signal;
+                            let mut generation = lock.lock().unwrap();
+                            *generation = generation.wrapping_add(1);
+                            cv.notify_all();
+                        }
+                    }
+                }
+            }
+            thread::sleep(Duration::from_millis(750));
         });
     }
 
@@ -486,4 +529,44 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
 
     Ok(())
+}
+
+/// Path of Hyprland's event socket. The instance signature is preferred; if it
+/// is missing, the single runtime directory Hyprland leaves behind is enough.
+fn hyprland_socket2_path() -> Option<std::path::PathBuf> {
+    let runtime = std::env::var("XDG_RUNTIME_DIR").ok()?;
+    let base = std::path::Path::new(&runtime).join("hypr");
+    if let Ok(his) = std::env::var("HYPRLAND_INSTANCE_SIGNATURE") {
+        let path = base.join(his).join(".socket2.sock");
+        if path.exists() {
+            return Some(path);
+        }
+    }
+    for entry in std::fs::read_dir(&base).ok()?.flatten() {
+        let path = entry.path().join(".socket2.sock");
+        if path.exists() {
+            return Some(path);
+        }
+    }
+    None
+}
+
+/// Hyprland emits both events on a focus change. Only those wake the poll;
+/// workspace/title/layout events must not trigger an extra hyprctl lookup.
+fn is_focus_event(line: &str) -> bool {
+    line.starts_with("activewindow>>") || line.starts_with("activewindowv2>>")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_focus_event;
+
+    #[test]
+    fn only_active_window_events_wake_the_focus_poll() {
+        assert!(is_focus_event("activewindow>>kitty,~"));
+        assert!(is_focus_event("activewindowv2>>0x55d31cbcabd0"));
+        assert!(!is_focus_event("workspace>>2"));
+        assert!(!is_focus_event("windowtitlev2>>0x1,title"));
+        assert!(!is_focus_event(""));
+    }
 }

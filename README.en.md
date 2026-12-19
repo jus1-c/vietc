@@ -151,6 +151,9 @@ deduplicate_keys = false        # Let engine handle consecutive letters (aa, ee,
 # Lutris is covered even when its window class does not name the launcher.
 # game_apps = ["srt-bwrap", "umu", "proton", "wine", "darling"]
 # game_stop = ["lutris", "steam"]
+# A matched game receives the physical keyboards directly: Vietc releases its
+# evdev grab and re-grabs when the game loses focus, so game input does not pass
+# through the daemon or uinput. Other bypass_apps keep the normal relayed path.
 
 # Per-app output-method overrides. Use `smooth` where a Chromium input
 # (the omnibox/address bar) duplicates a character on Vietnamese replacement

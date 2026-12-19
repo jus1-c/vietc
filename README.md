@@ -145,6 +145,9 @@ deduplicate_keys = false        # Cho phép gõ chữ kép Telex (aa, ee, dd)
 # wine/Proton trong Lutris cũng được bỏ qua dù class cửa sổ không có tên launcher.
 # game_apps = ["srt-bwrap", "umu", "proton", "wine", "darling"]
 # game_stop = ["lutris", "steam"]
+# Game khớp cấu hình nhận bàn phím vật lý trực tiếp: VietC nhả grab evdev và
+# grab lại khi game mất focus, nên phím game không đi qua daemon hay uinput.
+# Các bypass_apps khác vẫn đi qua đường chuyển tiếp bình thường.
 
 # Ghi đè phương thức xuất theo từng ứng dụng. Dùng `smooth` khi một ô nhập
 # Chromium (thanh địa chỉ/omnibox) bị nhân đôi ký tự khi chèn tiếng Việt

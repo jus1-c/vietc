@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
 use std::os::unix::io::AsRawFd;
 use std::path::PathBuf;
@@ -83,6 +84,9 @@ pub struct UinputInjector {
     /// When the last CapsLock press was forwarded, so the LED readback is not
     /// trusted before the compositor has had time to process it.
     caps_sent_at: Mutex<Option<Instant>>,
+    /// Keycodes currently held down on the injection device, so a grab handoff
+    /// can release them before the compositor sees the physical keyboard.
+    held_keys: Mutex<HashSet<u16>>,
     /// The injection device's own evdev node. Reading EVIOCGLED reports the
     /// lock LED the compositor actually set, which is the initial state a
     /// freshly created uinput keyboard must start in.
@@ -186,6 +190,7 @@ impl UinputInjector {
             output_method: AtomicU8::new(0),
             caps_lock: AtomicBool::new(caps_lock),
             caps_sent_at: Mutex::new(None),
+            held_keys: Mutex::new(HashSet::new()),
             led_file,
         })
     }
@@ -353,8 +358,18 @@ impl KeyInjector for UinputInjector {
             self.caps_lock.store(next, Ordering::Relaxed);
             *self.caps_sent_at.lock().unwrap() = Some(Instant::now());
         }
+        track_held_key(&mut self.held_keys.lock().unwrap(), keycode, value);
         self.send_uinput_event(EV_KEY, keycode, value);
         self.send_uinput_event(0, 0, 0);
+        InjectResult::Success
+    }
+
+    fn release_held_keys(&self) -> InjectResult {
+        let held: Vec<u16> = self.held_keys.lock().unwrap().drain().collect();
+        for keycode in held {
+            self.send_uinput_event(EV_KEY, keycode, 0);
+            self.send_uinput_event(0, 0, 0);
+        }
         InjectResult::Success
     }
 
@@ -942,6 +957,14 @@ fn next_caps_lock(caps: bool, keycode: u16, value: i32) -> bool {
     }
 }
 
+fn track_held_key(held: &mut HashSet<u16>, keycode: u16, value: i32) {
+    if value == 1 {
+        held.insert(keycode);
+    } else if value == 0 {
+        held.remove(&keycode);
+    }
+}
+
 /// Find this injector's own evdev node by its uinput device name. A freshly
 /// created device can appear in sysfs slightly after UI_DEV_CREATE.
 fn open_uinput_event_node(name: &str) -> Option<File> {
@@ -1165,7 +1188,21 @@ struct input_id {
 
 #[cfg(test)]
 mod tests {
-    use super::{next_caps_lock, stroke_needs_shift};
+    use super::{next_caps_lock, stroke_needs_shift, track_held_key};
+    use std::collections::HashSet;
+
+    #[test]
+    fn held_keys_follow_presses_releases_and_ignore_repeat() {
+        let mut held = HashSet::new();
+        track_held_key(&mut held, 17, 1);
+        track_held_key(&mut held, 42, 1);
+        track_held_key(&mut held, 17, 2); // autorepeat does not clear
+        assert!(held.contains(&17));
+        assert!(held.contains(&42));
+        track_held_key(&mut held, 17, 0);
+        assert!(!held.contains(&17));
+        assert!(held.contains(&42));
+    }
 
     #[test]
     fn a_letter_takes_shift_only_against_the_lock() {

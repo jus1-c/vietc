@@ -5,6 +5,8 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use vietc_protocol::KeyInjector;
+
 use crate::daemon::Daemon;
 use crate::display;
 #[cfg(feature = "x11")]
@@ -33,6 +35,12 @@ const TOGGLE_DEBOUNCE_WINDOW: Duration = Duration::from_millis(180);
 /// How long after forwarding CapsLock the compositor's LED may still show the
 /// previous lock state. Matches the injector's confirmation window.
 const CAPS_CONFIRM_GRACE: Duration = Duration::from_millis(150);
+/// Idle poll timeout. Focus events wake the watcher immediately; this bounds
+/// how long the event loop can take to notice the new shared focus snapshot.
+const POLL_TIMEOUT_MS: i32 = 25;
+/// Rescanning every keyboard node on every idle pass is wasteful at the shorter
+/// poll timeout. One scan per 250ms still attaches a hotplugged keyboard fast.
+const HOTPLUG_SCAN_INTERVAL: Duration = Duration::from_millis(250);
 /// How long a game bypass survives without any focused-window answer before it
 /// is dropped. Long enough to ride out a focus transition, short enough that a
 /// closed game never leaves the IME dead.
@@ -324,6 +332,125 @@ fn reconcile_caps_lock(current: bool, confirmed: Option<bool>) -> Option<bool> {
     confirmed.filter(|c| *c != current)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CaptureAction {
+    None,
+    Detach,
+    Attach,
+}
+
+/// Decide whether the physical keyboards should leave or rejoin Vietc's grab.
+/// Only games hand the keyboards back; other bypassed apps keep the old path.
+fn capture_action(grab_configured: bool, game_bypassed: bool, detached: bool) -> CaptureAction {
+    if !grab_configured {
+        CaptureAction::None
+    } else if game_bypassed && !detached {
+        CaptureAction::Detach
+    } else if !game_bypassed && detached {
+        CaptureAction::Attach
+    } else {
+        CaptureAction::None
+    }
+}
+
+/// Give the physical keyboards back to the compositor for native game input.
+/// Keys Vietc forwarded and still holds on uinput are released first so the
+/// virtual keyboard cannot keep a movement or modifier key stuck.
+fn detach_keyboards(
+    devices: &mut Vec<(evdev::Device, String)>,
+    device_states: &mut Vec<DeviceState>,
+    known_paths: &mut HashSet<String>,
+    injector: &dyn KeyInjector,
+) {
+    let _ = injector.release_held_keys();
+    for (mut dev, _) in devices.drain(..) {
+        let _ = dev.ungrab();
+    }
+    device_states.clear();
+    // Re-discover from scratch when the game ends: devices may have been
+    // plugged or unplugged while the compositor owned them.
+    known_paths.clear();
+}
+
+/// Take the physical keyboards back after a game. Returns the confirmed
+/// CapsLock state, or `None` when a key is still held or nothing could be
+/// grabbed and the caller should retry.
+fn attach_keyboards(
+    devices: &mut Vec<(evdev::Device, String)>,
+    device_states: &mut Vec<DeviceState>,
+    known_paths: &mut HashSet<String>,
+    injector: &dyn KeyInjector,
+    caps_lock: bool,
+) -> Option<bool> {
+    let new_devs = discover_new_keyboards(&HashSet::new());
+    if new_devs.is_empty() {
+        return None;
+    }
+
+    // Check before grabbing: a key held across the game boundary must be
+    // released before the app sees it, otherwise the release arrives without a
+    // matching press. Checking first avoids repeatedly grabbing and dropping
+    // the devices while the user still holds a key.
+    let key_held = |dev: &evdev::Device| {
+        dev.get_key_state()
+            .map(|keys| keys.iter().next().is_some())
+            .unwrap_or(false)
+    };
+    if new_devs.iter().any(|(dev, _)| key_held(dev)) {
+        return None;
+    }
+
+    let desired_caps = new_devs.iter().any(|(dev, _)| is_caps_lock_on(dev));
+    let mut grabbed = Vec::new();
+    let mut any_key_held = false;
+
+    for (mut dev, name) in new_devs {
+        if dev.grab().is_err() {
+            continue;
+        }
+        // Re-check after grabbing to close the race with a key pressed during
+        // the handoff.
+        if key_held(&dev) {
+            any_key_held = true;
+            let _ = dev.ungrab();
+            continue;
+        }
+        let path = dev_path_of(&name);
+        known_paths.insert(path.clone());
+        let phys_id = crate::device::get_device_phys_id(std::path::Path::new(&path));
+        grabbed.push((dev, name, path, phys_id));
+    }
+
+    if any_key_held || grabbed.is_empty() {
+        for (mut dev, _, _, _) in grabbed {
+            let _ = dev.ungrab();
+        }
+        known_paths.clear();
+        return None;
+    }
+
+    // The compositor may have changed its per-keyboard lock while the game had
+    // the physical keyboards. The uinput device did not follow those presses,
+    // so move its own lock to the physical state before typing resumes.
+    if desired_caps != caps_lock {
+        injector.send_key_event(58, 1);
+        injector.send_key_event(58, 0);
+    }
+
+    for (dev, name, path, phys_id) in grabbed {
+        log_info(&format!("[vietc] Re-grabbed keyboard: {}", name));
+        devices.push((dev, name));
+        device_states.push(DeviceState {
+            key_state: evdev::AttributeSet::new(),
+            caps: desired_caps,
+            consumed_keys: HashSet::new(),
+            path,
+            phys_id,
+        });
+    }
+    Some(desired_caps)
+}
+
 pub fn run_with_evdev(
     devices: &mut Vec<(evdev::Device, String)>,
     daemon: &mut Daemon,
@@ -370,7 +497,8 @@ pub fn run_with_evdev(
         log_info("[vietc] Keyboard grab disabled (config grab = false)");
         log_info("[vietc] Set grab = true in vietc.toml to enable (needs root)");
     }
-    let grabbed = any_grabbed;
+    let grab_configured = any_grabbed;
+    let mut grabbed = any_grabbed;
 
     // Track currently opened device paths so newly connected keyboards can be hotplugged without duplicates
     let mut known_paths: HashSet<String> = HashSet::new();
@@ -419,11 +547,14 @@ pub fn run_with_evdev(
     let mut cross_dedup = CrossInterfaceDedup::default();
     let mut modifier_toggle = ModifierToggle::new(&daemon.config.toggle_key);
     let mut last_caps_press: Option<Instant> = None;
+    let mut game_detached = false;
+    let mut next_attach_retry = Instant::now();
     let mut last_toggle_time: Option<Instant> = None;
     let mut last_active_window = String::new();
     let mut last_window_class = String::new();
     let mut password_check_counter: u32 = 0;
     let mut last_key_time = Instant::now();
+    let mut last_hotplug_scan = Instant::now();
     let mut stale_bypass_since: Option<Instant> = None;
 
     log_info("[vietc] Event loop started");
@@ -433,6 +564,7 @@ pub fn run_with_evdev(
 
     loop {
         if SIGNAL_EXIT.load(Ordering::SeqCst) {
+            let _ = injector.release_held_keys();
             if grabbed && !devices.is_empty() {
                 for (dev, _name) in devices.iter_mut() {
                     let _ = dev.ungrab();
@@ -453,7 +585,13 @@ pub fn run_with_evdev(
             })
             .collect();
 
-        let poll_ret = unsafe { libc::poll(pfds.as_mut_ptr(), pfds.len() as libc::nfds_t, 100) };
+        let poll_ret = unsafe {
+            libc::poll(
+                pfds.as_mut_ptr(),
+                pfds.len() as libc::nfds_t,
+                POLL_TIMEOUT_MS,
+            )
+        };
         if poll_ret < 0 {
             let err = std::io::Error::last_os_error();
             if err.kind() == std::io::ErrorKind::Interrupted {
@@ -509,37 +647,9 @@ pub fn run_with_evdev(
             }
         }
 
-        if poll_ret == 0 {
-            // Hotplug: dynamically attach keyboards connected after startup
-            let new_devs = discover_new_keyboards(&known_paths);
-            for (mut dev, name) in new_devs {
-                let path = dev_path_of(&name);
-                known_paths.insert(path.clone());
-                if daemon.grab_enabled {
-                    if dev.grab().is_ok() {
-                        log_info(&format!("[vietc] Hotplug grabbed keyboard: {}", name));
-                    }
-                }
-                let caps = if grabbed {
-                    caps_lock
-                } else {
-                    is_caps_lock_on(&dev)
-                };
-                let phys_id = crate::device::get_device_phys_id(std::path::Path::new(&path));
-                log_info(&format!("[vietc] Hotplug connected keyboard: {}", name));
-                devices.push((dev, name.clone()));
-                device_states.push(DeviceState {
-                    key_state: evdev::AttributeSet::new(),
-                    caps,
-                    consumed_keys: HashSet::new(),
-                    path,
-                    phys_id,
-                });
-            }
-            continue;
-        }
-
-        // Check for status changes instantly
+        // Check for status changes instantly. This now runs on idle passes too:
+        // a tray toggle or config edit must apply even while the daemon is
+        // detached from the keyboards during a game.
         if status_changed.load(Ordering::SeqCst) {
             daemon.sync_status_file();
             status_changed.store(false, Ordering::SeqCst);
@@ -553,6 +663,95 @@ pub fn run_with_evdev(
             // A reload may change toggle_key; start observing from scratch so a
             // half-pressed chord from before the reload never fires.
             modifier_toggle = ModifierToggle::new(&daemon.config.toggle_key);
+        }
+
+        // Game focus hands the physical keyboards back to the compositor, so
+        // game key events no longer pass through this daemon or uinput at all.
+        match capture_action(grab_configured, daemon.is_game_bypassed(), game_detached) {
+            CaptureAction::Detach => {
+                detach_keyboards(devices, &mut device_states, &mut known_paths, &*injector);
+                grabbed = false;
+                game_detached = true;
+                daemon.engine.reset();
+                daemon.replay_reset();
+                log_info("[vietc] Game focused — keyboards detached for native input");
+                continue;
+            }
+            CaptureAction::Attach => {
+                let now = Instant::now();
+                if now >= next_attach_retry {
+                    match attach_keyboards(
+                        devices,
+                        &mut device_states,
+                        &mut known_paths,
+                        &*injector,
+                        caps_lock,
+                    ) {
+                        Some(confirmed) => {
+                            if confirmed != caps_lock {
+                                last_caps_press = Some(now);
+                            }
+                            caps_lock = confirmed;
+                            grabbed = true;
+                            game_detached = false;
+                            daemon.engine.reset();
+                            daemon.replay_reset();
+                            dedup.reset();
+                            chord_guard = ChordGuard::default();
+                            nav_guard = NavGuard::default();
+                            cross_dedup = CrossInterfaceDedup::default();
+                            modifier_toggle = ModifierToggle::new(&daemon.config.toggle_key);
+                            last_key_time = Instant::now();
+                            log_info("[vietc] Game ended — keyboards re-grabbed");
+                        }
+                        None => {
+                            // A key held across the game boundary must be
+                            // released before the app sees a matching press.
+                            next_attach_retry = now + Duration::from_millis(100);
+                        }
+                    }
+                }
+                continue;
+            }
+            CaptureAction::None => {}
+        }
+
+        if poll_ret == 0 {
+            // Hotplug: dynamically attach keyboards connected after startup.
+            // While detached the compositor owns every keyboard; discovery
+            // runs again on reattach.
+            let now = Instant::now();
+            if !game_detached
+                && now.saturating_duration_since(last_hotplug_scan) >= HOTPLUG_SCAN_INTERVAL
+            {
+                last_hotplug_scan = now;
+                let new_devs = discover_new_keyboards(&known_paths);
+                for (mut dev, name) in new_devs {
+                    let path = dev_path_of(&name);
+                    known_paths.insert(path.clone());
+                    if daemon.grab_enabled {
+                        if dev.grab().is_ok() {
+                            log_info(&format!("[vietc] Hotplug grabbed keyboard: {}", name));
+                        }
+                    }
+                    let caps = if grabbed {
+                        caps_lock
+                    } else {
+                        is_caps_lock_on(&dev)
+                    };
+                    let phys_id = crate::device::get_device_phys_id(std::path::Path::new(&path));
+                    log_info(&format!("[vietc] Hotplug connected keyboard: {}", name));
+                    devices.push((dev, name.clone()));
+                    device_states.push(DeviceState {
+                        key_state: evdev::AttributeSet::new(),
+                        caps,
+                        consumed_keys: HashSet::new(),
+                        path,
+                        phys_id,
+                    });
+                }
+            }
+            continue;
         }
 
         // Process events from whichever device(s) have data ready
@@ -1247,6 +1446,20 @@ mod tests {
         // Matching or unavailable LED leaves the mirror alone.
         assert_eq!(reconcile_caps_lock(true, Some(true)), None);
         assert_eq!(reconcile_caps_lock(true, None), None);
+    }
+
+    #[test]
+    fn only_games_detach_and_the_grab_comes_back_afterwards() {
+        // A game switches the grab off; leaving it switches the grab back on.
+        assert_eq!(capture_action(true, true, false), CaptureAction::Detach);
+        assert_eq!(capture_action(true, false, true), CaptureAction::Attach);
+        // Other bypassed apps never detach, and a game already detached stays
+        // detached until its process tree changes.
+        assert_eq!(capture_action(true, false, false), CaptureAction::None);
+        assert_eq!(capture_action(true, true, true), CaptureAction::None);
+        // Without a configured grab (non-grabbed fallback) nothing changes.
+        assert_eq!(capture_action(false, true, false), CaptureAction::None);
+        assert_eq!(capture_action(false, false, true), CaptureAction::None);
     }
 
     #[test]

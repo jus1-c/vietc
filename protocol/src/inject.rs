@@ -163,6 +163,12 @@ pub trait KeyInjector {
     fn caps_lock_state(&self) -> Option<bool> {
         None
     }
+    /// Release every key this backend still holds down on the injection
+    /// device. Called before giving the physical keyboards back to the
+    /// compositor so a forwarded key can never stay stuck on the virtual one.
+    fn release_held_keys(&self) -> InjectResult {
+        InjectResult::Success
+    }
     fn flush(&self) -> InjectResult;
 
     fn send_backspaces(&self, count: usize) -> InjectResult {

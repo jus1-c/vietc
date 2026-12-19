@@ -47,6 +47,7 @@ pub fn recover_display_env() {
                 let mut xauth = None;
                 let mut wayland_display = None;
                 let mut xdg_runtime_dir = None;
+                let mut hyprland_his = None;
                 for chunk in content.split(|&b| b == 0) {
                     if let Ok(s) = std::str::from_utf8(chunk) {
                         if let Some(v) = s.strip_prefix("DISPLAY=") {
@@ -67,6 +68,11 @@ pub fn recover_display_env() {
                                 xdg_runtime_dir = Some(v.to_string());
                             }
                         }
+                        if let Some(v) = s.strip_prefix("HYPRLAND_INSTANCE_SIGNATURE=") {
+                            if !v.is_empty() {
+                                hyprland_his = Some(v.to_string());
+                            }
+                        }
                     }
                 }
                 if let Some(ref d) = display {
@@ -83,6 +89,10 @@ pub fn recover_display_env() {
                 if let Some(ref r) = xdg_runtime_dir {
                     std::env::set_var("XDG_RUNTIME_DIR", r);
                     log_info(&format!("[vietc] Recovered XDG_RUNTIME_DIR={} from /proc", r));
+                }
+                if let Some(ref h) = hyprland_his {
+                    std::env::set_var("HYPRLAND_INSTANCE_SIGNATURE", h);
+                    log_info("[vietc] Recovered HYPRLAND_INSTANCE_SIGNATURE from /proc");
                 }
                 if display.is_some() || wayland_display.is_some() {
                     break 'outer;

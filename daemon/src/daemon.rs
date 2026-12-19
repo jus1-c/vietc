@@ -375,6 +375,12 @@ impl Daemon {
         self.app_state.is_current_app_bypassed()
     }
 
+    /// Game focus is the only state that hands the physical keyboards back to
+    /// the compositor; other bypassed apps keep Vietc's existing behaviour.
+    pub fn is_game_bypassed(&self) -> bool {
+        self.config.app_state.enabled && self.app_state.game_bypassed()
+    }
+
     /// On-screen content of the current word region before we inject, for a
     /// freshly *forwarded* character `ch`.
     /// - keymap mode: the last injected/corrected text plus the char just

@@ -132,6 +132,9 @@ game_stop = [
     "lutris",
     "steam",
 ]
+# A matched game gets the physical keyboards directly: Vietc releases the evdev
+# grab on game focus and takes it back when the game loses focus. Other
+# bypass_apps keep the normal relayed path.
 terminal_input_method = "vni"
 
 [macros]
